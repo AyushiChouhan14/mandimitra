@@ -1,8 +1,9 @@
-fastapi
-uvicorn[standard]
-sqlalchemy
-pydantic
-pydantic-settings
-python-dotenv
-httpx
-pandas
+fastapi==0.167.0
+uvicorn[standard]==0.56.0
+sqlalchemy==2.1.10
+pydantic==2.14.4
+pydantic-settings==2.16.4
+python-dotenv==1.2.4
+httpx==0.29.0
+pandas==3.1.2
+pytest==9.2.0
