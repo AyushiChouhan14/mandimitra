@@ -1,0 +1,69 @@
+
+---
+description: MandiMitra project-wide development rules
+alwaysApply: true
+---
+
+# MandiMitra — Project Rules
+
+You are helping build MandiMitra, an AI-powered mandi price advisor for Indian farmers.
+
+## Main objective
+Help farmers decide whether to sell their crop today or wait, using reliable mandi prices, historical trends, nearby market comparisons, weather, and transparent uncertainty.
+
+## Tech stack
+- Frontend: Next.js App Router, TypeScript, Tailwind CSS, Recharts.
+- Backend: Python 3.12, FastAPI, SQLAlchemy.
+- Database: SQLite initially; PostgreSQL when deployed.
+- Market data: Agmarknet through data.gov.in API.
+- Weather: Open-Meteo.
+- AI: Gemini API, behind a provider abstraction.
+- Bot: python-telegram-bot.
+
+## Architecture
+- Keep frontend and backend separate.
+- Keep API routes, services, database models, and agent tools modular.
+- Never put secrets or API keys in source code.
+- Read secrets from environment variables.
+- Keep `.env` out of Git. Maintain `.env.example`.
+
+## Data integrity
+- Never invent mandi prices, weather, or market data.
+- Clearly distinguish sample data from live data.
+- Store market date, source, market, commodity, variety, and price units.
+- Display the last updated date wherever prices appear.
+- Handle missing, stale, and incomplete data explicitly.
+- Do not silently replace missing live data with sample data.
+
+## AI behavior
+- Use tools for factual price and weather questions.
+- Do not allow the AI to invent numerical values.
+- Explain uncertainty and data limitations.
+- Sell/Wait/Watch recommendations are informational, not guaranteed financial outcomes.
+- Do not claim forecasting accuracy without evaluation.
+
+## UI design
+- Style: Indian mandi rate board meets a modern farm notebook.
+- Cream: #FAF6EE
+- Sand: #F1E9D6
+- Ink: #1F2A1F
+- Green: #2F5D3A
+- Turmeric: #E0A100
+- Up: #3F8F4F
+- Down: #C65D3B
+- Headings: Fraunces.
+- Body: Mukta, supporting Devanagari.
+- Mobile-first, accessible, readable, minimal.
+- No gradients, glassmorphism, or decorative emoji headings.
+- Main navigation: Home, Compare, Ask, Alerts.
+- Support Hindi and English.
+
+## Development discipline
+- Work in small, verifiable steps.
+- Explain files changed and commands to run.
+- Do not overwrite existing work without checking.
+- Add tests for backend functionality.
+- Use type hints and clear error handling.
+- Keep dependencies minimal.
+- Never claim a feature works until it has been tested.
+- Update README when implementation changes.
