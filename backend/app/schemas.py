@@ -1,0 +1,67 @@
+"""API response models for stored mandi prices."""
+
+import datetime as dt
+from decimal import Decimal
+
+from pydantic import BaseModel
+
+
+class CropListResponse(BaseModel):
+    data_date: dt.date
+    crops: list[str]
+
+
+class MandiItem(BaseModel):
+    mandi: str
+    state: str
+    district: str
+
+
+class MandiListResponse(BaseModel):
+    data_date: dt.date
+    mandis: list[MandiItem]
+
+
+class PriceQuote(BaseModel):
+    """One stored price. ``date`` is the market date on the row."""
+
+    crop: str
+    mandi: str
+    state: str
+    district: str
+    variety: str
+    date: dt.date
+    min_price: Decimal | None
+    max_price: Decimal | None
+    modal_price: Decimal | None
+
+
+class HistoryPoint(BaseModel):
+    date: dt.date
+    variety: str
+    min_price: Decimal | None
+    max_price: Decimal | None
+    modal_price: Decimal | None
+
+
+class HistoryResponse(BaseModel):
+    crop: str
+    mandi: str
+    data_date: dt.date
+    prices: list[HistoryPoint]
+
+
+class ComparisonItem(BaseModel):
+    mandi: str
+    variety: str
+    date: dt.date
+    min_price: Decimal | None
+    max_price: Decimal | None
+    modal_price: Decimal | None
+
+
+class ComparisonResponse(BaseModel):
+    crop: str
+    district: str
+    data_date: dt.date
+    mandis: list[ComparisonItem]
