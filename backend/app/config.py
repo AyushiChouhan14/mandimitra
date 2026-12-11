@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -20,6 +21,8 @@ class Settings(BaseSettings):
     )
 
     database_url: str = ""
+    data_gov_api_key: SecretStr = SecretStr("")
+    agmarknet_resource_id: str = ""
 
     def resolved_database_url(self) -> str:
         url = self.database_url.strip()
