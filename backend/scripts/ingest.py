@@ -4,10 +4,15 @@ The script writes only rows returned by the API. It does not fill missing
 prices. Run it from ``backend`` so ``app`` can be imported:
 
     python scripts/ingest.py
+    python scripts/ingest.py --max-pages 2
+
+Progress lines are printed before the JSON summary. ``--max-pages`` stops
+after that many stored pages for a short test run.
 """
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import json
 import os
@@ -21,7 +26,8 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select, text
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -52,10 +58,16 @@ def run_ingestion(
     client: PageClient,
     session_factory: sessionmaker[Session],
     page_size: int = DEFAULT_PAGE_SIZE,
-    sleep: Callable[[float], None] = time.sleep,
+    sleep: Callable[[float], None] | None = None,
     max_attempts: int = MAX_ATTEMPTS,
+    max_pages: int = MAX_PAGES,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, object]:
     """Fetch pages and upsert them. Earlier pages stay stored if a later page fails."""
+    if sleep is None:
+        sleep = time.sleep
+    if max_pages < 1:
+        raise ValueError("max_pages must be at least 1.")
     summary: dict[str, object] = {
         "api_total": None,
         "complete": False,
@@ -74,9 +86,13 @@ def run_ingestion(
     previous_signature: tuple[tuple[object, ...], ...] | None = None
     seen_dates: list[object] = []
     empty_tries = 0
+    empty_outcome: str | None = None
     stop_reason = "capped"
+    started = clock()
+    next_page = 1
+    completed_pages = 0
 
-    for _page_number in range(MAX_PAGES):
+    while completed_pages < max_pages:
         try:
             page, retries = _fetch_with_retry(
                 client,
@@ -87,7 +103,11 @@ def run_ingestion(
             )
         except AgmarknetError as exc:
             summary["retries"] = int(summary["retries"]) + _attempts_used(exc)
-            return _record_run(session_factory, _fail(summary, str(exc), exc.status_code))
+            return _record_run(
+                session_factory,
+                _fail(summary, str(exc), exc.status_code),
+                empty_outcome=empty_outcome,
+            )
         summary["retries"] = int(summary["retries"]) + retries
         summary["pages"] = int(summary["pages"]) + 1
         # A missing total, or a reported total of 0, is not a real count.
@@ -106,6 +126,10 @@ def run_ingestion(
                 isinstance(reported_total, int) and reported_total > 0 and offset < reported_total
             )
             empty_tries += 1
+            if still_expected:
+                missing = int(reported_total) - offset
+                _log_empty_page(next_page, missing)
+                empty_outcome = f"empty page {next_page}, {missing} rows still missing"
             if still_expected and empty_tries < max_attempts:
                 summary["retries"] = int(summary["retries"]) + 1
                 sleep(min(2.0 * (2 ** (empty_tries - 1)), 30.0))
@@ -117,6 +141,8 @@ def run_ingestion(
                 stop_reason = "total"
             else:
                 stop_reason = "unknown"
+            _log_progress(next_page, 0, int(summary["received"]), clock() - started)
+            completed_pages += 1
             break
         empty_tries = 0
 
@@ -141,6 +167,9 @@ def run_ingestion(
         summary["rejected"] = int(summary["rejected"]) + counts.rejected
         seen_dates.extend(record.date for record in page.records)
         offset += received_now
+        _log_progress(next_page, received_now, int(summary["received"]), clock() - started)
+        next_page += 1
+        completed_pages += 1
         reported_total = summary["api_total"]
         if isinstance(reported_total, int) and reported_total > 0 and offset >= reported_total:
             stop_reason = "total"
@@ -162,11 +191,12 @@ def run_ingestion(
         summary["message"] = "Pagination stopped on an empty page before the reported total."
     elif stop_reason == "unknown":
         _mark_unknown_total(summary, session_factory)
-    return _record_run(session_factory, summary)
+    return _record_run(session_factory, summary, empty_outcome=empty_outcome)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """Print a JSON summary. Exit 1 unless the run finished the available pages."""
+    args = _parse_args([] if argv is None else argv)
     hosted_error = github_actions_database_error()
     if hosted_error is not None:
         _print_summary({"message": hosted_error, "source": "agmarknet", "status": "error"})
@@ -191,12 +221,14 @@ def main() -> int:
         )
         return 1
 
+    page_limit = MAX_PAGES if args.max_pages is None else args.max_pages
     try:
         with client:
             summary = run_ingestion(
                 client=client,
                 session_factory=SessionLocal,
                 page_size=page_size,
+                max_pages=page_limit,
             )
     except Exception:
         _print_summary({"message": "Ingestion failed.", "source": "agmarknet", "status": "error"})
@@ -215,6 +247,50 @@ def github_actions_database_error() -> str | None:
     if not database_url or database_url.split(":", 1)[0].lower().startswith("sqlite"):
         return "GitHub Actions requires DATABASE_URL to be a hosted PostgreSQL URL."
     return None
+
+
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Ingest AGMARKNET prices.")
+    parser.add_argument(
+        "--max-pages",
+        type=_max_pages_arg,
+        default=None,
+        help=f"Stop after this many pages (1 to {MAX_PAGES}). For a short test run.",
+    )
+    return parser.parse_args(argv)
+
+
+def _max_pages_arg(value: str) -> int:
+    if not value.isdigit():
+        raise argparse.ArgumentTypeError("max-pages must be an integer of at least 1.")
+    parsed = int(value)
+    if parsed < 1 or parsed > MAX_PAGES:
+        raise argparse.ArgumentTypeError(f"max-pages must be an integer from 1 to {MAX_PAGES}.")
+    return parsed
+
+
+def _log_line(line: str) -> None:
+    print(line, flush=True)
+
+
+def _log_progress(page_number: int, fetched: int, running: int, elapsed: float) -> None:
+    _log_line(f"page {page_number} fetched {fetched} running {running} elapsed {elapsed:.1f}s")
+
+
+def _log_empty_page(page_number: int, missing: int) -> None:
+    _log_line(f"warning: empty page {page_number}, {missing} rows still missing")
+
+
+def ensure_ingest_run_columns(bind: Engine) -> None:
+    """Add outcome storage when ingest_runs was created before that column existed."""
+    inspector = inspect(bind)
+    if not inspector.has_table("ingest_runs"):
+        return
+    names = {column["name"] for column in inspector.get_columns("ingest_runs")}
+    if "message" in names:
+        return
+    with bind.begin() as connection:
+        connection.execute(text("ALTER TABLE ingest_runs ADD COLUMN message VARCHAR(512)"))
 
 
 def page_size_from_env() -> int:
@@ -306,8 +382,11 @@ def _recent_day_counts(
 def _record_run(
     session_factory: sessionmaker[Session],
     summary: dict[str, object],
+    *,
+    empty_outcome: str | None = None,
 ) -> dict[str, object]:
     try:
+        ensure_ingest_run_columns(_engine_from_factory(session_factory))
         with session_factory() as session:
             session.add(
                 IngestRun(
@@ -320,6 +399,7 @@ def _record_run(
                     retries=int(summary["retries"]),
                     pages=int(summary["pages"]),
                     status=str(summary["status"]),
+                    message=_message_for_record(summary, empty_outcome),
                 )
             )
             session.commit()
@@ -329,6 +409,34 @@ def _record_run(
             summary["complete"] = False
             summary["message"] = "Could not record the ingest run."
     return summary
+
+
+def _engine_from_factory(session_factory: sessionmaker[Session]) -> Engine:
+    session = session_factory()
+    try:
+        bind = session.get_bind()
+    finally:
+        session.close()
+    if isinstance(bind, Connection):
+        return bind.engine
+    return bind
+
+
+def _message_for_record(summary: dict[str, object], empty_outcome: str | None) -> str | None:
+    """Keep the JSON summary as it is. Store the empty-page outcome on the row."""
+    if (
+        empty_outcome
+        and summary.get("message") == "Pagination stopped on an empty page before the reported total."
+    ):
+        text_value = empty_outcome
+    elif empty_outcome and "message" not in summary:
+        text_value = f"recovered after {empty_outcome}"
+    else:
+        message = summary.get("message")
+        text_value = message if isinstance(message, str) else ""
+    if not text_value:
+        return None
+    return text_value[:512]
 
 
 def _summary_date(value: object) -> dt.date | None:
@@ -349,8 +457,8 @@ def _fail(summary: dict[str, object], message: str, status_code: int | None) -> 
 
 
 def _print_summary(summary: dict[str, object]) -> None:
-    print(json.dumps(summary, indent=2, sort_keys=True))
+    print(json.dumps(summary, indent=2, sort_keys=True), flush=True)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

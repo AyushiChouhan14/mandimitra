@@ -6,21 +6,37 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.db import create_db_engine, normalize_database_url
+from app.db import Base, create_db_engine, normalize_database_url
 from app.models import IngestRun, Price
 from app.services.agmarknet import AgmarknetError, AgmarknetPage, NormalizedPrice
 from scripts.ingest import (
     DEFAULT_PAGE_SIZE,
     MAX_ATTEMPTS,
+    ensure_ingest_run_columns,
     github_actions_database_error,
     main,
     page_size_from_env,
     run_ingestion,
 )
+
+_SUMMARY_KEYS = {
+    "api_total",
+    "complete",
+    "data_date",
+    "inserted",
+    "pages",
+    "received",
+    "rejected",
+    "retries",
+    "source",
+    "stalled",
+    "status",
+    "updated",
+}
 
 _WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "daily-ingestion.yml"
 
@@ -113,6 +129,8 @@ def test_ingestion_pages_until_the_reported_total(session: Session) -> None:
     assert recorded.status == "ok"
     assert recorded.received == 2
     assert recorded.inserted == 2
+    assert recorded.message is None
+    assert set(summary) == _SUMMARY_KEYS
 
 
 def test_duplicate_page_keeps_existing_price_when_the_new_value_is_missing(session: Session) -> None:
@@ -144,8 +162,18 @@ def test_duplicate_page_keeps_existing_price_when_the_new_value_is_missing(sessi
     assert saved.modal_price == Decimal("19.00")
 
 
-def test_empty_page_before_a_positive_total_is_retried(session: Session) -> None:
+def test_empty_page_before_a_positive_total_is_retried(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     delays: list[float] = []
+    printed: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    times = iter((0.0, 2.5, 4.0))
+
+    def capture_print(*args: object, **kwargs: object) -> None:
+        printed.append((args, dict(kwargs)))
+
+    monkeypatch.setattr("builtins.print", capture_print)
     client = StubClient(
         [
             _page([_price(market="Test A")], total=2, offset=0),
@@ -158,14 +186,28 @@ def test_empty_page_before_a_positive_total_is_retried(session: Session) -> None
         session_factory=_factory(session),
         page_size=1,
         sleep=delays.append,
+        clock=lambda: next(times),
     )
 
     assert summary["status"] == "ok"
     assert summary["complete"] is True
     assert summary["inserted"] == 2
     assert summary["retries"] == 1
+    assert "message" not in summary
+    assert set(summary) == _SUMMARY_KEYS
     assert delays == [2.0]
     assert [call["offset"] for call in client.calls] == [0, 1, 1]
+    assert [args[0] for args, _kwargs in printed] == [
+        "page 1 fetched 1 running 1 elapsed 2.5s",
+        "warning: empty page 2, 1 rows still missing",
+        "page 2 fetched 1 running 2 elapsed 4.0s",
+    ]
+    assert all(kwargs.get("flush") is True for _args, kwargs in printed)
+    with _factory(session)() as db:
+        recorded = db.scalars(select(IngestRun)).one()
+    assert recorded.status == "ok"
+    assert recorded.retries == 1
+    assert recorded.message == "recovered after empty page 2, 1 rows still missing"
 
 
 def test_zero_total_keeps_paging_until_an_empty_page(session: Session) -> None:
@@ -245,6 +287,11 @@ def test_unknown_total_below_recent_days_is_partial(session: Session) -> None:
     assert summary["complete"] is False
     assert "Warning:" in str(summary["message"])
     assert summary["received"] == 1
+    with _factory(session)() as db:
+        recorded = db.scalars(select(IngestRun).order_by(IngestRun.id.desc())).first()
+    assert recorded is not None
+    assert recorded.status == "partial"
+    assert recorded.message == summary["message"]
 
 
 def test_retry_after_502_then_store(session: Session) -> None:
@@ -335,23 +382,30 @@ def test_repeated_page_stops_without_inventing_rows(session: Session) -> None:
         assert db.scalars(select(Price)).one().commodity == "Test Wheat"
 
 
+def _load_summary(output: str) -> dict[str, object]:
+    start = output.rfind("\n{")
+    payload = output[start + 1 :] if start != -1 else output
+    loaded = json.loads(payload)
+    assert isinstance(loaded, dict)
+    return loaded
+
+
 def _run_main(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     session: Session,
     client: StubClient,
-    *,
-    max_pages: int | None = None,
-) -> tuple[int, dict[str, object]]:
+    argv: list[str] | None = None,
+) -> tuple[int, dict[str, object], str]:
     monkeypatch.setattr("scripts.ingest.init_db", lambda: None)
     monkeypatch.setattr("scripts.ingest.page_size_from_env", lambda: 1)
     monkeypatch.setattr("scripts.ingest.AgmarknetClient.from_settings", lambda: client)
     monkeypatch.setattr("scripts.ingest.SessionLocal", _factory(session))
+    monkeypatch.setattr("scripts.ingest.time.sleep", lambda _delay: None)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
-    if max_pages is not None:
-        monkeypatch.setattr("scripts.ingest.MAX_PAGES", max_pages)
-    code = main()
-    return code, json.loads(capsys.readouterr().out)
+    code = main([] if argv is None else argv)
+    output = capsys.readouterr().out
+    return code, _load_summary(output), output
 
 
 def test_stalled_pagination_exits_nonzero(
@@ -360,7 +414,7 @@ def test_stalled_pagination_exits_nonzero(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     repeated = _page([_price()], total=50, offset=0)
-    code, summary = _run_main(monkeypatch, capsys, session, StubClient([repeated, repeated]))
+    code, summary, _output = _run_main(monkeypatch, capsys, session, StubClient([repeated, repeated]))
 
     assert code == 1
     assert summary["status"] == "error"
@@ -381,7 +435,13 @@ def test_maximum_page_exhaustion_exits_nonzero(
         _page([_price(market="Test A")], total=10, offset=0),
         _page([_price(market="Test B")], total=10, offset=1),
     ]
-    code, summary = _run_main(monkeypatch, capsys, session, StubClient(pages), max_pages=2)
+    code, summary, output = _run_main(
+        monkeypatch,
+        capsys,
+        session,
+        StubClient(pages),
+        ["--max-pages", "2"],
+    )
 
     assert code == 1
     assert summary["status"] == "error"
@@ -390,6 +450,10 @@ def test_maximum_page_exhaustion_exits_nonzero(
     assert summary["pages"] == 2
     assert summary["inserted"] == 2
     assert summary["api_total"] == 10
+    assert summary["message"] == "Pagination stopped after the maximum number of pages."
+    assert "page 1 fetched 1 running 1 elapsed " in output
+    assert "page 2 fetched 1 running 2 elapsed " in output
+    assert "page 3 " not in output
     with _factory(session)() as db:
         stored = db.scalars(select(Price).order_by(Price.market)).all()
     assert [row.market for row in stored] == ["Test A", "Test B"]
@@ -410,7 +474,7 @@ def test_empty_page_before_reported_total_is_incomplete(
             _page([], total=4, offset=1),
         ]
     )
-    code, summary = _run_main(monkeypatch, capsys, session, client)
+    code, summary, output = _run_main(monkeypatch, capsys, session, client)
 
     assert code == 1
     assert summary["status"] == "error"
@@ -418,8 +482,19 @@ def test_empty_page_before_reported_total_is_incomplete(
     assert summary["stalled"] is False
     assert summary["inserted"] == 1
     assert summary["api_total"] == 4
+    assert summary["retries"] == MAX_ATTEMPTS - 1
+    assert summary["message"] == "Pagination stopped on an empty page before the reported total."
+    assert set(summary) == _SUMMARY_KEYS | {"message"}
+    warning = "warning: empty page 2, 3 rows still missing"
+    assert output.count(warning) == MAX_ATTEMPTS
+    assert "page 1 fetched 1 running 1 elapsed " in output
+    assert "page 2 fetched 0 running 1 elapsed " in output
     with _factory(session)() as db:
         assert db.scalars(select(Price)).one().market == "Test A"
+        recorded = db.scalars(select(IngestRun)).one()
+    assert recorded.status == "error"
+    assert recorded.retries == MAX_ATTEMPTS - 1
+    assert recorded.message == "empty page 2, 3 rows still missing"
 
 
 def test_finished_pagination_exits_zero(
@@ -428,10 +503,11 @@ def test_finished_pagination_exits_zero(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     reached_total = StubClient([_page([_price(market="Test A")], total=1, offset=0)])
-    code, summary = _run_main(monkeypatch, capsys, session, reached_total)
+    code, summary, _output = _run_main(monkeypatch, capsys, session, reached_total)
     assert code == 0
     assert summary["complete"] is True
     assert summary["inserted"] == 1
+    assert set(summary) == _SUMMARY_KEYS
 
     no_total = StubClient(
         [
@@ -439,7 +515,7 @@ def test_finished_pagination_exits_zero(
             _page([], total=None, offset=1),
         ]
     )
-    code, summary = _run_main(monkeypatch, capsys, session, no_total)
+    code, summary, _output = _run_main(monkeypatch, capsys, session, no_total)
     assert code == 0
     assert summary["status"] == "ok_unverified"
     assert summary["complete"] is False
@@ -510,6 +586,76 @@ def test_database_failure_does_not_print_the_url(
     assert "Could not connect to the database." in output
     assert "supersecret" not in output
     assert "db.example.com" not in output
+
+
+def test_each_page_prints_a_flushed_progress_line(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    printed: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    times = iter((10.0, 12.4, 15.0))
+
+    def capture_print(*args: object, **kwargs: object) -> None:
+        printed.append((args, dict(kwargs)))
+
+    monkeypatch.setattr("builtins.print", capture_print)
+    summary = run_ingestion(
+        client=StubClient(
+            [
+                _page([_price(market="Test A")], total=2, offset=0),
+                _page([_price(market="Test B")], total=2, offset=1),
+            ]
+        ),
+        session_factory=_factory(session),
+        page_size=1,
+        sleep=lambda _delay: None,
+        clock=lambda: next(times),
+    )
+
+    assert [args[0] for args, _kwargs in printed] == [
+        "page 1 fetched 1 running 1 elapsed 2.4s",
+        "page 2 fetched 1 running 2 elapsed 5.0s",
+    ]
+    assert all(kwargs.get("flush") is True for _args, kwargs in printed)
+    assert summary["status"] == "ok"
+    assert summary["complete"] is True
+    assert set(summary) == _SUMMARY_KEYS
+
+
+def test_max_pages_option_rejects_zero() -> None:
+    with pytest.raises(SystemExit) as caught:
+        main(["--max-pages", "0"])
+    assert caught.value.code == 2
+
+
+def test_empty_page_outcome_is_stored_when_the_message_column_is_missing(tmp_path: Path) -> None:
+    engine = create_db_engine(f"sqlite:///{tmp_path / 'legacy.db'}")
+    Base.metadata.create_all(bind=engine)
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE ingest_runs DROP COLUMN message"))
+    factory = sessionmaker(bind=engine, autoflush=False)
+    summary = run_ingestion(
+        client=StubClient(
+            [
+                _page([_price(market="Test A")], total=4, offset=0),
+                _page([], total=4, offset=1),
+            ]
+        ),
+        session_factory=factory,
+        page_size=1,
+        sleep=lambda _delay: None,
+        max_attempts=1,
+    )
+
+    assert summary["status"] == "error"
+    assert summary["message"] == "Pagination stopped on an empty page before the reported total."
+    assert set(summary) == _SUMMARY_KEYS | {"message"}
+    with factory() as db:
+        recorded = db.scalars(select(IngestRun)).one()
+    assert recorded.message == "empty page 2, 3 rows still missing"
+    assert "message" in {column["name"] for column in inspect(engine).get_columns("ingest_runs")}
+    ensure_ingest_run_columns(engine)
+    engine.dispose()
 
 
 def test_workflow_is_scheduled_and_uses_repository_secrets() -> None:
