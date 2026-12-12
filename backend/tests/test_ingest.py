@@ -13,7 +13,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.db import create_db_engine, normalize_database_url
 from app.models import Price
 from app.services.agmarknet import AgmarknetError, AgmarknetPage, NormalizedPrice
-from scripts.ingest import github_actions_database_error, main, run_ingestion
+from scripts.ingest import (
+    DEFAULT_PAGE_SIZE,
+    MAX_ATTEMPTS,
+    github_actions_database_error,
+    main,
+    page_size_from_env,
+    run_ingestion,
+)
 
 _WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "daily-ingestion.yml"
 
@@ -149,6 +156,36 @@ def test_retry_after_502_then_store(session: Session) -> None:
     assert delays == [2.0]
     assert summary["inserted"] == 1
     assert len(client.calls) == 2
+
+
+def test_timeout_retries_use_five_attempts_and_exponential_backoff(session: Session) -> None:
+    delays: list[float] = []
+    client = StubClient(
+        pages=[],
+        errors=[AgmarknetError("AGMARKNET request timed out") for _ in range(MAX_ATTEMPTS)],
+    )
+    summary = run_ingestion(
+        client=client,
+        session_factory=_factory(session),
+        sleep=delays.append,
+    )
+
+    assert summary["status"] == "error"
+    assert summary["complete"] is False
+    assert summary["message"] == "AGMARKNET request timed out"
+    assert summary["pages"] == 0
+    assert summary["received"] == 0
+    assert summary["retries"] == MAX_ATTEMPTS - 1
+    assert len(client.calls) == MAX_ATTEMPTS
+    assert delays == [2.0, 4.0, 8.0, 16.0]
+    assert "api-key" not in json.dumps(summary)
+
+
+def test_default_page_size_is_ten(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AGMARKNET_PAGE_SIZE", raising=False)
+    assert DEFAULT_PAGE_SIZE == 10
+    assert page_size_from_env() == 10
+    assert MAX_ATTEMPTS == 5
 
 
 def test_unauthorized_response_is_not_retried(session: Session) -> None:

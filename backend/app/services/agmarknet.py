@@ -25,7 +25,7 @@ from app.models import Price
 BASE_URL = "https://api.data.gov.in/resource"
 USER_AGENT = "MandiMitra/0.1"
 # data.gov.in hangs requests that advertise the default python-httpx user agent.
-_TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=10.0, pool=10.0)
+_TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
 
 # Current Daily Price of Various Commodities from Various Markets (Mandi).
 # One snapshot. Filters: state, district, market, commodity. arrival_date is

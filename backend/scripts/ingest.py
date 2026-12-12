@@ -31,10 +31,10 @@ from app.services.agmarknet import (
     store_records,
 )
 
-DEFAULT_PAGE_SIZE = 100
+DEFAULT_PAGE_SIZE = 10
 MAX_PAGE_SIZE = 1000
 MAX_PAGES = 5000
-MAX_ATTEMPTS = 4
+MAX_ATTEMPTS = 5
 _RETRY_STATUSES = {429, 500, 502, 503}
 _RETRY_MESSAGES = {"AGMARKNET request timed out", "AGMARKNET request failed"}
 

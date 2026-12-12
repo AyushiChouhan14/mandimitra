@@ -71,7 +71,7 @@ def test_successful_api_response(session: Session) -> None:
 
     with _client(handler) as client:
         assert client.timeout.connect == 10.0
-        assert client.timeout.read == 30.0
+        assert client.timeout.read == 120.0
         page = client.fetch_page(
             state="Test State",
             district="Test District",
