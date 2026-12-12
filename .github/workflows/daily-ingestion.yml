@@ -1,0 +1,41 @@
+# 13:30 UTC is 19:00 IST. GitHub may start a scheduled run later than the cron time.
+name: Daily AGMARKNET ingestion
+
+"on":
+  schedule:
+    - cron: "30 13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agmarknet-daily-ingestion
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DATA_GOV_API_KEY: ${{ secrets.DATA_GOV_API_KEY }}
+      AGMARKNET_RESOURCE_ID: ${{ secrets.AGMARKNET_RESOURCE_ID }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: python -m pip install -r backend/requirements.txt
+
+      - name: Ingest AGMARKNET prices
+        working-directory: backend
+        timeout-minutes: 25
+        run: python scripts/ingest.py

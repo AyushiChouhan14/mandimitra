@@ -1,0 +1,380 @@
+"""Ingestion tests with a stubbed AGMARKNET client and a temporary database."""
+
+import datetime as dt
+import json
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.db import create_db_engine, normalize_database_url
+from app.models import Price
+from app.services.agmarknet import AgmarknetError, AgmarknetPage, NormalizedPrice
+from scripts.ingest import github_actions_database_error, main, run_ingestion
+
+_WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "daily-ingestion.yml"
+
+
+def _price(**overrides: object) -> NormalizedPrice:
+    values: dict[str, object] = {
+        "date": dt.date(2024, 3, 20),
+        "state": "Madhya Pradesh",
+        "district": "Indore",
+        "market": "Test Mandi",
+        "commodity": "Test Wheat",
+        "variety": "",
+        "min_price": Decimal("10.00"),
+        "max_price": Decimal("12.00"),
+        "modal_price": Decimal("11.00"),
+        "arrival_tonnes": None,
+    }
+    values.update(overrides)
+    return NormalizedPrice(**values)
+
+
+def _page(
+    records: list[NormalizedPrice],
+    *,
+    total: int | None,
+    offset: int,
+    rejected: int = 0,
+) -> AgmarknetPage:
+    return AgmarknetPage(
+        records=tuple(records),
+        rejected=rejected,
+        total=total,
+        limit=1,
+        offset=offset,
+    )
+
+
+class StubClient:
+    def __init__(self, pages: list[AgmarknetPage], errors: list[Exception] | None = None) -> None:
+        self.pages = list(pages)
+        self.errors = list(errors or [])
+        self.calls: list[dict[str, int]] = []
+
+    def __enter__(self) -> "StubClient":
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        return False
+
+    def fetch_page(self, *, limit: int, offset: int) -> AgmarknetPage:
+        self.calls.append({"limit": limit, "offset": offset})
+        if self.errors:
+            raise self.errors.pop(0)
+        return self.pages.pop(0)
+
+
+def _factory(session: Session) -> sessionmaker[Session]:
+    bind = session.get_bind()
+    return sessionmaker(bind=bind, autoflush=False)
+
+
+def test_ingestion_pages_until_the_reported_total(session: Session) -> None:
+    client = StubClient(
+        [
+            _page([_price(market="Test A")], total=2, offset=0),
+            _page([_price(market="Test B", modal_price=None)], total=2, offset=1),
+        ]
+    )
+    summary = run_ingestion(
+        client=client,
+        session_factory=_factory(session),
+        page_size=1,
+        sleep=lambda _delay: None,
+    )
+
+    assert summary["status"] == "ok"
+    assert summary["source"] == "agmarknet"
+    assert summary["complete"] is True
+    assert summary["pages"] == 2
+    assert summary["inserted"] == 2
+    assert summary["api_total"] == 2
+    assert summary["data_date"] == "2024-03-20"
+    assert [call["offset"] for call in client.calls] == [0, 1]
+    with _factory(session)() as db:
+        stored = db.scalars(select(Price).order_by(Price.market)).all()
+    assert [row.market for row in stored] == ["Test A", "Test B"]
+    assert stored[1].modal_price is None
+
+
+def test_duplicate_page_keeps_existing_price_when_the_new_value_is_missing(session: Session) -> None:
+    original = _price(market="Test A", min_price=Decimal("10.00"), modal_price=Decimal("11.00"))
+    repeat = _price(market="Test A", min_price=None, modal_price=Decimal("19.00"))
+    extra = _price(market="Test B", min_price=Decimal("5.00"), modal_price=Decimal("6.00"))
+    client = StubClient(
+        [
+            _page([original], total=None, offset=0),
+            _page([repeat, extra], total=None, offset=1),
+            _page([], total=None, offset=3),
+        ]
+    )
+    summary = run_ingestion(
+        client=client,
+        session_factory=_factory(session),
+        page_size=1,
+        sleep=lambda _delay: None,
+    )
+
+    assert summary["inserted"] == 2
+    assert summary["updated"] == 1
+    assert summary["complete"] is True
+    with _factory(session)() as db:
+        saved = db.scalars(select(Price).where(Price.market == "Test A")).one()
+    assert saved.min_price == Decimal("10.00")
+    assert saved.modal_price == Decimal("19.00")
+
+
+def test_retry_after_502_then_store(session: Session) -> None:
+    delays: list[float] = []
+    client = StubClient(
+        pages=[_page([_price()], total=1, offset=0)],
+        errors=[AgmarknetError("AGMARKNET is unavailable (HTTP 502)", status_code=502)],
+    )
+    summary = run_ingestion(
+        client=client,
+        session_factory=_factory(session),
+        page_size=10,
+        sleep=delays.append,
+        max_attempts=3,
+    )
+
+    assert summary["status"] == "ok"
+    assert summary["retries"] == 1
+    assert delays == [2.0]
+    assert summary["inserted"] == 1
+    assert len(client.calls) == 2
+
+
+def test_unauthorized_response_is_not_retried(session: Session) -> None:
+    client = StubClient(
+        pages=[],
+        errors=[AgmarknetError("AGMARKNET rejected the API key (HTTP 401)", status_code=401)],
+    )
+    summary = run_ingestion(
+        client=client,
+        session_factory=_factory(session),
+        sleep=lambda _delay: (_ for _ in ()).throw(AssertionError("should not sleep")),
+    )
+
+    assert summary["status"] == "error"
+    assert summary["http_status"] == 401
+    assert summary["inserted"] == 0
+    assert summary["retries"] == 0
+    assert len(client.calls) == 1
+    assert "api-key" not in json.dumps(summary)
+
+
+def test_repeated_page_stops_without_inventing_rows(session: Session) -> None:
+    repeated = _page([_price()], total=50, offset=0)
+    client = StubClient([repeated, repeated])
+    summary = run_ingestion(
+        client=client,
+        session_factory=_factory(session),
+        page_size=1,
+        sleep=lambda _delay: None,
+    )
+
+    assert summary["stalled"] is True
+    assert summary["complete"] is False
+    assert summary["inserted"] == 1
+    assert summary["pages"] == 2
+    with _factory(session)() as db:
+        assert db.scalars(select(Price)).one().commodity == "Test Wheat"
+
+
+def _run_main(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    session: Session,
+    client: StubClient,
+    *,
+    max_pages: int | None = None,
+) -> tuple[int, dict[str, object]]:
+    monkeypatch.setattr("scripts.ingest.init_db", lambda: None)
+    monkeypatch.setattr("scripts.ingest.page_size_from_env", lambda: 1)
+    monkeypatch.setattr("scripts.ingest.AgmarknetClient.from_settings", lambda: client)
+    monkeypatch.setattr("scripts.ingest.SessionLocal", _factory(session))
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    if max_pages is not None:
+        monkeypatch.setattr("scripts.ingest.MAX_PAGES", max_pages)
+    code = main()
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_stalled_pagination_exits_nonzero(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repeated = _page([_price()], total=50, offset=0)
+    code, summary = _run_main(monkeypatch, capsys, session, StubClient([repeated, repeated]))
+
+    assert code == 1
+    assert summary["status"] == "ok"
+    assert summary["stalled"] is True
+    assert summary["complete"] is False
+    assert summary["inserted"] == 1
+    assert summary["pages"] == 2
+    with _factory(session)() as db:
+        assert db.scalars(select(Price)).one().commodity == "Test Wheat"
+
+
+def test_maximum_page_exhaustion_exits_nonzero(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pages = [
+        _page([_price(market="Test A")], total=10, offset=0),
+        _page([_price(market="Test B")], total=10, offset=1),
+    ]
+    code, summary = _run_main(monkeypatch, capsys, session, StubClient(pages), max_pages=2)
+
+    assert code == 1
+    assert summary["status"] == "ok"
+    assert summary["stalled"] is False
+    assert summary["complete"] is False
+    assert summary["pages"] == 2
+    assert summary["inserted"] == 2
+    assert summary["api_total"] == 10
+    with _factory(session)() as db:
+        stored = db.scalars(select(Price).order_by(Price.market)).all()
+    assert [row.market for row in stored] == ["Test A", "Test B"]
+
+
+def test_empty_page_before_reported_total_is_incomplete(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    client = StubClient(
+        [
+            _page([_price(market="Test A")], total=4, offset=0),
+            _page([], total=4, offset=1),
+        ]
+    )
+    code, summary = _run_main(monkeypatch, capsys, session, client)
+
+    assert code == 1
+    assert summary["status"] == "ok"
+    assert summary["complete"] is False
+    assert summary["stalled"] is False
+    assert summary["inserted"] == 1
+    assert summary["api_total"] == 4
+    with _factory(session)() as db:
+        assert db.scalars(select(Price)).one().market == "Test A"
+
+
+def test_finished_pagination_exits_zero(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    reached_total = StubClient([_page([_price(market="Test A")], total=1, offset=0)])
+    code, summary = _run_main(monkeypatch, capsys, session, reached_total)
+    assert code == 0
+    assert summary["complete"] is True
+    assert summary["inserted"] == 1
+
+    no_total = StubClient(
+        [
+            _page([_price(market="Test B")], total=None, offset=0),
+            _page([], total=None, offset=1),
+        ]
+    )
+    code, summary = _run_main(monkeypatch, capsys, session, no_total)
+    assert code == 0
+    assert summary["complete"] is True
+    assert summary["api_total"] is None
+    with _factory(session)() as db:
+        stored = db.scalars(select(Price).order_by(Price.market)).all()
+    assert [row.market for row in stored] == ["Test A", "Test B"]
+
+
+def test_postgres_url_normalization_and_sqlite_default() -> None:
+    sqlite_url = "sqlite:///tmp/mandimitra.db"
+    assert normalize_database_url(sqlite_url) == sqlite_url
+
+    remote = normalize_database_url("postgresql://user:secret@ep.example.neon.tech:5432/neondb")
+    assert remote.startswith("postgresql+psycopg://")
+    assert "sslmode=require" in remote
+    assert remote.count("sslmode") == 1
+
+    postgres_scheme = normalize_database_url("postgres://user:secret@db.example.com/neondb")
+    assert postgres_scheme.startswith("postgresql+psycopg://")
+    assert "sslmode=require" in postgres_scheme
+
+    local = normalize_database_url("postgresql://user:secret@localhost:5432/mandimitra")
+    assert local.startswith("postgresql+psycopg://")
+    assert "sslmode" not in local
+
+    existing = normalize_database_url(
+        "postgresql://user:secret@ep.example.neon.tech/neondb?sslmode=require"
+    )
+    assert existing.count("sslmode") == 1
+
+    engine = create_db_engine("postgresql://user:secret@ep.example.neon.tech/neondb")
+    try:
+        visible = str(engine.url)
+        assert "secret" not in visible
+        assert engine.url.drivername == "postgresql+psycopg"
+        assert engine.url.query["sslmode"] == "require"
+    finally:
+        engine.dispose()
+
+
+def test_github_actions_refuses_sqlite(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    def fail_if_called() -> None:
+        raise AssertionError("database setup should not run")
+
+    monkeypatch.setattr("scripts.ingest.init_db", fail_if_called)
+    assert github_actions_database_error() == "GitHub Actions requires DATABASE_URL to be a hosted PostgreSQL URL."
+    assert main() == 1
+    output = capsys.readouterr().out
+    assert "hosted PostgreSQL" in output
+    assert "api-key" not in output
+
+
+def test_database_failure_does_not_print_the_url(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def explode() -> None:
+        raise OperationalError("connect", {}, Exception("postgresql://user:supersecret@db.example.com/neondb"))
+
+    monkeypatch.setattr("scripts.ingest.init_db", explode)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    assert main() == 1
+    output = capsys.readouterr().out
+    assert "Could not connect to the database." in output
+    assert "supersecret" not in output
+    assert "db.example.com" not in output
+
+
+def test_workflow_is_scheduled_and_uses_repository_secrets() -> None:
+    text = _WORKFLOW.read_text()
+    assert 'cron: "30 13 * * *"' in text
+    assert "workflow_dispatch" in text
+    assert 'python-version: "3.12"' in text
+    assert "backend/requirements.txt" in text
+    assert "python scripts/ingest.py" in text
+    assert "secrets.DATA_GOV_API_KEY" in text
+    assert "secrets.AGMARKNET_RESOURCE_ID" in text
+    assert "secrets.DATABASE_URL" in text
+    assert "timeout-minutes: 30" in text
+    assert "contents: read" in text
+    assert "cancel-in-progress: false" in text
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("DATA_GOV_API_KEY:") or stripped.startswith("DATABASE_URL:"):
+            assert "${{ secrets." in stripped
+            assert "http" not in stripped

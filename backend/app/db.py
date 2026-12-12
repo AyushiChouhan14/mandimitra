@@ -3,21 +3,51 @@
 from collections.abc import Generator
 
 from sqlalchemy import create_engine
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import get_settings
+
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 class Base(DeclarativeBase):
     pass
 
 
+def normalize_database_url(database_url: str) -> str:
+    """Return a SQLAlchemy URL. SQLite is unchanged. PostgreSQL uses psycopg.
+
+    Remote PostgreSQL hosts get ``sslmode=require`` when the URL does not
+    already choose an SSL mode. The password is preserved for the driver and
+    is not written to logs by this function.
+    """
+    raw = database_url.strip()
+    if not raw:
+        raise RuntimeError("DATABASE_URL is empty.")
+    if raw.split(":", 1)[0].lower().startswith("sqlite"):
+        return raw
+
+    url = make_url(raw)
+    if url.drivername in {"postgres", "postgresql", "postgresql+psycopg2"}:
+        url = url.set(drivername="postgresql+psycopg")
+    host = (url.host or "").strip().lower()
+    query = dict(url.query)
+    if host not in _LOCAL_HOSTS and not any(key.lower() == "sslmode" for key in query):
+        query["sslmode"] = "require"
+        url = url.set(query=query)
+    return url.render_as_string(hide_password=False)
+
+
 def create_db_engine(database_url: str) -> Engine:
-    connect_args: dict[str, bool] = {}
-    if database_url.startswith("sqlite"):
-        connect_args["check_same_thread"] = False
-    return create_engine(database_url, connect_args=connect_args)
+    url = normalize_database_url(database_url)
+    if url.split(":", 1)[0].lower().startswith("sqlite"):
+        return create_engine(url, connect_args={"check_same_thread": False})
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        connect_args={"prepare_threshold": None},
+    )
 
 
 engine = create_db_engine(get_settings().resolved_database_url())
