@@ -11,7 +11,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db import create_db_engine, normalize_database_url
-from app.models import Price
+from app.models import IngestRun, Price
 from app.services.agmarknet import AgmarknetError, AgmarknetPage, NormalizedPrice
 from scripts.ingest import (
     DEFAULT_PAGE_SIZE,
@@ -108,6 +108,11 @@ def test_ingestion_pages_until_the_reported_total(session: Session) -> None:
         stored = db.scalars(select(Price).order_by(Price.market)).all()
     assert [row.market for row in stored] == ["Test A", "Test B"]
     assert stored[1].modal_price is None
+    with _factory(session)() as db:
+        recorded = db.scalars(select(IngestRun)).one()
+    assert recorded.status == "ok"
+    assert recorded.received == 2
+    assert recorded.inserted == 2
 
 
 def test_duplicate_page_keeps_existing_price_when_the_new_value_is_missing(session: Session) -> None:
@@ -130,11 +135,116 @@ def test_duplicate_page_keeps_existing_price_when_the_new_value_is_missing(sessi
 
     assert summary["inserted"] == 2
     assert summary["updated"] == 1
-    assert summary["complete"] is True
+    assert summary["complete"] is False
+    assert summary["status"] == "ok_unverified"
+    assert summary["api_total"] is None
     with _factory(session)() as db:
         saved = db.scalars(select(Price).where(Price.market == "Test A")).one()
     assert saved.min_price == Decimal("10.00")
     assert saved.modal_price == Decimal("19.00")
+
+
+def test_empty_page_before_a_positive_total_is_retried(session: Session) -> None:
+    delays: list[float] = []
+    client = StubClient(
+        [
+            _page([_price(market="Test A")], total=2, offset=0),
+            _page([], total=2, offset=1),
+            _page([_price(market="Test B")], total=2, offset=1),
+        ]
+    )
+    summary = run_ingestion(
+        client=client,
+        session_factory=_factory(session),
+        page_size=1,
+        sleep=delays.append,
+    )
+
+    assert summary["status"] == "ok"
+    assert summary["complete"] is True
+    assert summary["inserted"] == 2
+    assert summary["retries"] == 1
+    assert delays == [2.0]
+    assert [call["offset"] for call in client.calls] == [0, 1, 1]
+
+
+def test_zero_total_keeps_paging_until_an_empty_page(session: Session) -> None:
+    client = StubClient(
+        [
+            _page([_price(market="Test A")], total=0, offset=0),
+            _page([_price(market="Test B")], total=0, offset=1),
+            _page([], total=0, offset=2),
+        ]
+    )
+    summary = run_ingestion(
+        client=client,
+        session_factory=_factory(session),
+        page_size=10,
+        sleep=lambda _delay: None,
+    )
+
+    assert summary["api_total"] is None
+    assert summary["complete"] is False
+    assert summary["status"] == "ok_unverified"
+    assert summary["pages"] == 3
+    assert summary["inserted"] == 2
+    assert [call["offset"] for call in client.calls] == [0, 1, 2]
+
+
+def test_short_page_does_not_end_an_unknown_total(session: Session) -> None:
+    client = StubClient(
+        [
+            _page([_price(market="Test A"), _price(market="Test B")], total=None, offset=0),
+            _page([_price(market="Test C")], total=None, offset=2),
+            _page([], total=None, offset=3),
+        ]
+    )
+    summary = run_ingestion(
+        client=client,
+        session_factory=_factory(session),
+        page_size=10,
+        sleep=lambda _delay: None,
+    )
+
+    assert summary["received"] == 3
+    assert summary["pages"] == 3
+    assert summary["status"] == "ok_unverified"
+
+
+def test_unknown_total_below_recent_days_is_partial(session: Session) -> None:
+    with _factory(session)() as db:
+        for days_ago in range(1, 8):
+            db.add(
+                IngestRun(
+                    run_time=dt.datetime(2024, 3, 1, tzinfo=dt.timezone.utc),
+                    data_date=dt.date(2024, 3, 20) - dt.timedelta(days=days_ago),
+                    received=1000,
+                    inserted=1000,
+                    updated=0,
+                    rejected=0,
+                    retries=0,
+                    pages=1,
+                    status="ok",
+                )
+            )
+        db.commit()
+    client = StubClient(
+        [
+            _page([_price()], total=0, offset=0),
+            _page([], total=0, offset=1),
+        ]
+    )
+    summary = run_ingestion(
+        client=client,
+        session_factory=_factory(session),
+        page_size=10,
+        sleep=lambda _delay: None,
+    )
+
+    assert summary["status"] == "partial"
+    assert summary["complete"] is False
+    assert "Warning:" in str(summary["message"])
+    assert summary["received"] == 1
 
 
 def test_retry_after_502_then_store(session: Session) -> None:
@@ -181,10 +291,10 @@ def test_timeout_retries_use_five_attempts_and_exponential_backoff(session: Sess
     assert "api-key" not in json.dumps(summary)
 
 
-def test_default_page_size_is_ten(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_page_size_is_one_thousand(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AGMARKNET_PAGE_SIZE", raising=False)
-    assert DEFAULT_PAGE_SIZE == 10
-    assert page_size_from_env() == 10
+    assert DEFAULT_PAGE_SIZE == 1000
+    assert page_size_from_env() == 1000
     assert MAX_ATTEMPTS == 5
 
 
@@ -253,7 +363,7 @@ def test_stalled_pagination_exits_nonzero(
     code, summary = _run_main(monkeypatch, capsys, session, StubClient([repeated, repeated]))
 
     assert code == 1
-    assert summary["status"] == "ok"
+    assert summary["status"] == "error"
     assert summary["stalled"] is True
     assert summary["complete"] is False
     assert summary["inserted"] == 1
@@ -274,7 +384,7 @@ def test_maximum_page_exhaustion_exits_nonzero(
     code, summary = _run_main(monkeypatch, capsys, session, StubClient(pages), max_pages=2)
 
     assert code == 1
-    assert summary["status"] == "ok"
+    assert summary["status"] == "error"
     assert summary["stalled"] is False
     assert summary["complete"] is False
     assert summary["pages"] == 2
@@ -294,12 +404,16 @@ def test_empty_page_before_reported_total_is_incomplete(
         [
             _page([_price(market="Test A")], total=4, offset=0),
             _page([], total=4, offset=1),
+            _page([], total=4, offset=1),
+            _page([], total=4, offset=1),
+            _page([], total=4, offset=1),
+            _page([], total=4, offset=1),
         ]
     )
     code, summary = _run_main(monkeypatch, capsys, session, client)
 
     assert code == 1
-    assert summary["status"] == "ok"
+    assert summary["status"] == "error"
     assert summary["complete"] is False
     assert summary["stalled"] is False
     assert summary["inserted"] == 1
@@ -327,7 +441,8 @@ def test_finished_pagination_exits_zero(
     )
     code, summary = _run_main(monkeypatch, capsys, session, no_total)
     assert code == 0
-    assert summary["complete"] is True
+    assert summary["status"] == "ok_unverified"
+    assert summary["complete"] is False
     assert summary["api_total"] is None
     with _factory(session)() as db:
         stored = db.scalars(select(Price).order_by(Price.market)).all()
@@ -407,7 +522,8 @@ def test_workflow_is_scheduled_and_uses_repository_secrets() -> None:
     assert "secrets.DATA_GOV_API_KEY" in text
     assert "secrets.AGMARKNET_RESOURCE_ID" in text
     assert "secrets.DATABASE_URL" in text
-    assert "timeout-minutes: 30" in text
+    assert "timeout-minutes: 90" in text
+    assert "timeout-minutes: 75" in text
     assert "contents: read" in text
     assert "cancel-in-progress: false" in text
     for line in text.splitlines():

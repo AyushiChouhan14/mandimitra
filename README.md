@@ -88,4 +88,4 @@ Create repository secrets from the GitHub repository page: Settings → Secrets 
 
 Manual run: Actions → Daily AGMARKNET ingestion → Run workflow.
 
-The job installs `backend/requirements.txt` with Python 3.12 and runs `python scripts/ingest.py`. The process exits 0 only when the JSON has `"status": "ok"` and `"complete": true`. `"complete": false` means pagination stalled, hit the page cap, or received an empty page before the reported total. The process then exits 1. Rows from earlier pages stay stored. The script does not copy an existing SQLite file into PostgreSQL.
+The job installs `backend/requirements.txt` with Python 3.12 and runs `python scripts/ingest.py`. The process exits 0 when the JSON status is `"ok"` or `"ok_unverified"`. `"partial"` and `"error"` exit 1. A reported API total of 0 is ignored. Rows from earlier pages stay stored. The script does not copy an existing SQLite file into PostgreSQL.

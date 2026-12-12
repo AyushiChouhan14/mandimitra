@@ -8,6 +8,7 @@ prices. Run it from ``backend`` so ``app`` can be imported:
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import sys
@@ -20,10 +21,12 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db import SessionLocal, init_db
+from app.models import IngestRun
 from app.services.agmarknet import (
     AgmarknetClient,
     AgmarknetError,
@@ -31,7 +34,7 @@ from app.services.agmarknet import (
     store_records,
 )
 
-DEFAULT_PAGE_SIZE = 10
+DEFAULT_PAGE_SIZE = 1000
 MAX_PAGE_SIZE = 1000
 MAX_PAGES = 5000
 MAX_ATTEMPTS = 5
@@ -70,6 +73,7 @@ def run_ingestion(
     offset = 0
     previous_signature: tuple[tuple[object, ...], ...] | None = None
     seen_dates: list[object] = []
+    empty_tries = 0
     stop_reason = "capped"
 
     for _page_number in range(MAX_PAGES):
@@ -83,27 +87,38 @@ def run_ingestion(
             )
         except AgmarknetError as exc:
             summary["retries"] = int(summary["retries"]) + _attempts_used(exc)
-            return _fail(summary, str(exc), exc.status_code)
+            return _record_run(session_factory, _fail(summary, str(exc), exc.status_code))
         summary["retries"] = int(summary["retries"]) + retries
         summary["pages"] = int(summary["pages"]) + 1
-        if page.total is not None:
+        # A missing total, or a reported total of 0, is not a real count.
+        if isinstance(page.total, int) and page.total > 0:
             summary["api_total"] = page.total
 
         received_now = len(page.records) + page.rejected
         summary["received"] = int(summary["received"]) + received_now
         summary["rejected"] = int(summary["rejected"]) + page.rejected
         if received_now == 0:
-            # An empty page finishes a run only when the API gave no total, or
-            # the rows already stored have reached that total. Earlier commits
-            # stay in place.
+            # Keep earlier commits. One empty response is not the end while a
+            # positive total still says rows remain; data.gov.in sometimes
+            # returns an empty page in the middle of a snapshot.
             reported_total = summary["api_total"]
-            if isinstance(reported_total, int) and offset < reported_total:
+            still_expected = (
+                isinstance(reported_total, int) and reported_total > 0 and offset < reported_total
+            )
+            empty_tries += 1
+            if still_expected and empty_tries < max_attempts:
+                summary["retries"] = int(summary["retries"]) + 1
+                sleep(min(2.0 * (2 ** (empty_tries - 1)), 30.0))
+                continue
+            empty_tries = 0
+            if still_expected:
                 stop_reason = "short"
-            elif isinstance(reported_total, int):
+            elif isinstance(reported_total, int) and reported_total > 0:
                 stop_reason = "total"
             else:
-                stop_reason = "empty"
+                stop_reason = "unknown"
             break
+        empty_tries = 0
 
         signature = tuple(
             (record.date, record.market, record.commodity, record.variety) for record in page.records
@@ -126,22 +141,28 @@ def run_ingestion(
         summary["rejected"] = int(summary["rejected"]) + counts.rejected
         seen_dates.extend(record.date for record in page.records)
         offset += received_now
-        if page.total is not None and offset >= page.total:
+        reported_total = summary["api_total"]
+        if isinstance(reported_total, int) and reported_total > 0 and offset >= reported_total:
             stop_reason = "total"
             break
     else:
         stop_reason = "capped"
 
-    summary["complete"] = stop_reason in {"empty", "total"}
-    if stop_reason == "stalled":
-        summary["message"] = "Pagination stalled on a repeated page."
-    elif stop_reason == "capped":
-        summary["message"] = "Pagination stopped after the maximum number of pages."
-    elif stop_reason == "short":
-        summary["message"] = "Pagination stopped on an empty page before the reported total."
     if seen_dates:
         summary["data_date"] = max(seen_dates).isoformat()
-    return summary
+    summary["complete"] = stop_reason == "total"
+    if stop_reason == "stalled":
+        summary["status"] = "error"
+        summary["message"] = "Pagination stalled on a repeated page."
+    elif stop_reason == "capped":
+        summary["status"] = "error"
+        summary["message"] = "Pagination stopped after the maximum number of pages."
+    elif stop_reason == "short":
+        summary["status"] = "error"
+        summary["message"] = "Pagination stopped on an empty page before the reported total."
+    elif stop_reason == "unknown":
+        _mark_unknown_total(summary, session_factory)
+    return _record_run(session_factory, summary)
 
 
 def main() -> int:
@@ -181,7 +202,7 @@ def main() -> int:
         _print_summary({"message": "Ingestion failed.", "source": "agmarknet", "status": "error"})
         return 1
     _print_summary(summary)
-    if summary.get("status") == "ok" and summary.get("complete") is True:
+    if summary.get("status") in {"ok", "ok_unverified"}:
         return 0
     return 1
 
@@ -238,6 +259,84 @@ def _attempts_used(exc: AgmarknetError) -> int:
     if isinstance(attempts, int):
         return attempts
     return 0
+
+
+def _mark_unknown_total(summary: dict[str, object], session_factory: sessionmaker[Session]) -> None:
+    """A total of 0 or no total is unknown. Compare this run with recent days."""
+    summary["complete"] = False
+    data_date = _summary_date(summary.get("data_date"))
+    history = _recent_day_counts(session_factory, before=data_date)
+    received = int(summary["received"])
+    if not history:
+        summary["status"] = "ok_unverified"
+        summary["message"] = (
+            "The API total was unknown and there is no earlier ingest history to compare."
+        )
+        return
+    average = sum(history) / len(history)
+    if received < 0.7 * average:
+        summary["status"] = "partial"
+        summary["message"] = (
+            "Warning: today's row count is below 70% of the average of the last "
+            f"{len(history)} stored days, and the API total was unknown."
+        )
+        return
+    summary["status"] = "ok"
+
+
+def _recent_day_counts(
+    session_factory: sessionmaker[Session],
+    *,
+    before: dt.date | None,
+) -> list[int]:
+    if before is None:
+        return []
+    with session_factory() as session:
+        rows = session.execute(
+            select(func.max(IngestRun.received))
+            .where(IngestRun.data_date.is_not(None))
+            .where(IngestRun.data_date < before)
+            .group_by(IngestRun.data_date)
+            .order_by(IngestRun.data_date.desc())
+            .limit(7)
+        ).scalars()
+        return [int(count) for count in rows if count is not None]
+
+
+def _record_run(
+    session_factory: sessionmaker[Session],
+    summary: dict[str, object],
+) -> dict[str, object]:
+    try:
+        with session_factory() as session:
+            session.add(
+                IngestRun(
+                    run_time=dt.datetime.now(dt.timezone.utc),
+                    data_date=_summary_date(summary.get("data_date")),
+                    received=int(summary["received"]),
+                    inserted=int(summary["inserted"]),
+                    updated=int(summary["updated"]),
+                    rejected=int(summary["rejected"]),
+                    retries=int(summary["retries"]),
+                    pages=int(summary["pages"]),
+                    status=str(summary["status"]),
+                )
+            )
+            session.commit()
+    except SQLAlchemyError:
+        if summary.get("status") in {"ok", "ok_unverified"}:
+            summary["status"] = "error"
+            summary["complete"] = False
+            summary["message"] = "Could not record the ingest run."
+    return summary
+
+
+def _summary_date(value: object) -> dt.date | None:
+    if isinstance(value, dt.date):
+        return value
+    if isinstance(value, str):
+        return dt.date.fromisoformat(value)
+    return None
 
 
 def _fail(summary: dict[str, object], message: str, status_code: int | None) -> dict[str, object]:
