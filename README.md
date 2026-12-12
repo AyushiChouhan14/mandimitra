@@ -52,12 +52,13 @@ python -m app.services.agmarknet
 
 A live success response has `"status": "ok"` and `"source": "agmarknet"`. A failure has `"status": "error"`. The current daily resource does not accept a date filter. Arrival quantity is not in the price feed, so `arrival_tonnes` stays empty until the API sends it. `store_records` is what writes normalized rows into `prices`.
 
-`backend/scripts/ingest.py` pages through that resource and upserts the returned rows. It prints a JSON summary and does not invent prices. A blank price on a later page leaves an existing stored price in place.
+`backend/scripts/ingest.py` pages through that resource and upserts the returned rows. It prints one progress line per page (page number, rows fetched, running total, elapsed seconds), then a JSON summary. It does not invent prices. A blank price on a later page leaves an existing stored price in place. `--max-pages 2` stops after two pages for a short test. An empty page before the reported total logs a warning with the page number and the rows still missing, retries with backoff, and stores that outcome on the ingest run. The JSON summary fields stay the same.
 
 ```bash
 cd backend
 source .venv/bin/activate
 python scripts/ingest.py
+python scripts/ingest.py --max-pages 2
 ```
 
 ## Hosted PostgreSQL
