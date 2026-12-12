@@ -61,3 +61,6 @@ Thumbs.db
 *.log
 logs/
 .neon
+.cursor/mcp.json
+neon.ts
+node_modules/
