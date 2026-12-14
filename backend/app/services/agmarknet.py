@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -24,8 +25,9 @@ from app.models import Price
 
 BASE_URL = "https://api.data.gov.in/resource"
 USER_AGENT = "MandiMitra/0.1"
+DEFAULT_TIMEOUT_SECONDS = 300.0
 # data.gov.in hangs requests that advertise the default python-httpx user agent.
-_TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
+_TIMEOUT = httpx.Timeout(connect=10.0, read=DEFAULT_TIMEOUT_SECONDS, write=10.0, pool=10.0)
 
 # Current Daily Price of Various Commodities from Various Markets (Mandi).
 # One snapshot. Filters: state, district, market, commodity. arrival_date is
@@ -124,6 +126,27 @@ class AgmarknetError(Exception):
         self.detail = detail
 
 
+def timeout_seconds_from_env() -> float:
+    raw = os.getenv("AGMARKNET_TIMEOUT_SECONDS", "").strip()
+    if not raw:
+        return DEFAULT_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise AgmarknetError("AGMARKNET_TIMEOUT_SECONDS must be a positive number.") from exc
+    if value <= 0:
+        raise AgmarknetError("AGMARKNET_TIMEOUT_SECONDS must be a positive number.")
+    return value
+
+
+def build_timeout(seconds: float | None = None) -> httpx.Timeout:
+    """Read timeout defaults to 300s. Connect and write stay short."""
+    read = DEFAULT_TIMEOUT_SECONDS if seconds is None else float(seconds)
+    connect = min(10.0, read)
+    write = min(10.0, read)
+    return httpx.Timeout(connect=connect, read=read, write=write, pool=connect)
+
+
 class _Rejected(Exception):
     """A single source row cannot be stored without inventing a value."""
 
@@ -200,6 +223,7 @@ class AgmarknetClient:
         return cls(
             api_key=loaded.data_gov_api_key.get_secret_value(),
             resource_id=resource_id,
+            timeout=build_timeout(timeout_seconds_from_env()),
         )
 
     def close(self) -> None:

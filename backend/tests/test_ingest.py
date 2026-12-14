@@ -19,8 +19,10 @@ from scripts.ingest import (
     ensure_ingest_run_columns,
     github_actions_database_error,
     main,
+    max_retries_from_env,
     page_size_from_env,
     run_ingestion,
+    states_from_env,
 )
 
 _SUMMARY_KEYS = {
@@ -78,7 +80,7 @@ class StubClient:
     def __init__(self, pages: list[AgmarknetPage], errors: list[Exception] | None = None) -> None:
         self.pages = list(pages)
         self.errors = list(errors or [])
-        self.calls: list[dict[str, int]] = []
+        self.calls: list[dict[str, object]] = []
 
     def __enter__(self) -> "StubClient":
         return self
@@ -86,8 +88,14 @@ class StubClient:
     def __exit__(self, *_exc: object) -> bool:
         return False
 
-    def fetch_page(self, *, limit: int, offset: int) -> AgmarknetPage:
-        self.calls.append({"limit": limit, "offset": offset})
+    def fetch_page(
+        self,
+        *,
+        limit: int,
+        offset: int,
+        state: str | None = None,
+    ) -> AgmarknetPage:
+        self.calls.append({"limit": limit, "offset": offset, "state": state})
         if self.errors:
             raise self.errors.pop(0)
         return self.pages.pop(0)
@@ -187,6 +195,7 @@ def test_empty_page_before_a_positive_total_is_retried(
         page_size=1,
         sleep=delays.append,
         clock=lambda: next(times),
+        rng=lambda: 0.5,
     )
 
     assert summary["status"] == "ok"
@@ -321,6 +330,7 @@ def test_retry_after_502_then_store(
         page_size=10,
         sleep=delays.append,
         max_attempts=3,
+        rng=lambda: 0.5,
     )
 
     assert summary["status"] == "ok"
@@ -360,6 +370,7 @@ def test_timeout_retries_use_five_attempts_and_exponential_backoff(
         client=client,
         session_factory=_factory(session),
         sleep=delays.append,
+        rng=lambda: 0.5,
     )
 
     assert summary["status"] == "error"
@@ -377,11 +388,17 @@ def test_timeout_retries_use_five_attempts_and_exponential_backoff(
     )
 
 
-def test_default_page_size_is_one_thousand(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_page_size_timeout_and_states(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AGMARKNET_PAGE_SIZE", raising=False)
-    assert DEFAULT_PAGE_SIZE == 1000
-    assert page_size_from_env() == 1000
+    monkeypatch.delenv("AGMARKNET_MAX_RETRIES", raising=False)
+    monkeypatch.delenv("INGEST_STATES", raising=False)
+    assert DEFAULT_PAGE_SIZE == 200
+    assert page_size_from_env() == 200
+    assert max_retries_from_env() == 5
     assert MAX_ATTEMPTS == 5
+    assert states_from_env() == ["Madhya Pradesh"]
+    monkeypatch.setenv("INGEST_STATES", "Madhya Pradesh, Rajasthan")
+    assert states_from_env() == ["Madhya Pradesh", "Rajasthan"]
 
 
 def test_unauthorized_response_is_not_retried(session: Session) -> None:
@@ -447,11 +464,16 @@ def _run_main(
 ) -> tuple[int, dict[str, object], str]:
     monkeypatch.setattr("scripts.ingest.init_db", lambda: None)
     monkeypatch.setattr("scripts.ingest.page_size_from_env", lambda: 1)
+    monkeypatch.setattr("scripts.ingest.max_retries_from_env", lambda: MAX_ATTEMPTS)
     monkeypatch.setattr("scripts.ingest.AgmarknetClient.from_settings", lambda: client)
     monkeypatch.setattr("scripts.ingest.SessionLocal", _factory(session))
     monkeypatch.setattr("scripts.ingest.time.sleep", lambda _delay: None)
+    monkeypatch.setattr("scripts.ingest.random.random", lambda: 0.5)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
-    code = main([] if argv is None else argv)
+    args = [] if argv is None else list(argv)
+    if "--all-states" not in args:
+        args.append("--all-states")
+    code = main(args)
     output = capsys.readouterr().out
     return code, _load_summary(output), output
 
@@ -474,7 +496,7 @@ def test_stalled_pagination_exits_nonzero(
         assert db.scalars(select(Price)).one().commodity == "Test Wheat"
 
 
-def test_maximum_page_exhaustion_exits_nonzero(
+def test_maximum_page_exhaustion_is_partial_and_exits_zero(
     session: Session,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -488,11 +510,11 @@ def test_maximum_page_exhaustion_exits_nonzero(
         capsys,
         session,
         StubClient(pages),
-        ["--max-pages", "2"],
+        ["--max-pages", "2", "--all-states"],
     )
 
-    assert code == 1
-    assert summary["status"] == "error"
+    assert code == 0
+    assert summary["status"] == "partial"
     assert summary["stalled"] is False
     assert summary["complete"] is False
     assert summary["pages"] == 2
@@ -676,6 +698,48 @@ def test_max_pages_option_rejects_zero() -> None:
     assert caught.value.code == 2
 
 
+def test_state_filter_fetches_one_series_per_state(session: Session) -> None:
+    client = StubClient(
+        [
+            _page([_price(market="Indore", state="Madhya Pradesh")], total=1, offset=0),
+            _page([_price(market="Jaipur", state="Rajasthan")], total=1, offset=0),
+        ]
+    )
+    summary = run_ingestion(
+        client=client,
+        session_factory=_factory(session),
+        page_size=1,
+        sleep=lambda _delay: None,
+        states=["Madhya Pradesh", "Rajasthan"],
+        rng=lambda: 0.5,
+    )
+
+    assert summary["status"] == "ok"
+    assert summary["complete"] is True
+    assert summary["inserted"] == 2
+    assert summary["api_total"] == 2
+    assert [call["state"] for call in client.calls] == ["Madhya Pradesh", "Rajasthan"]
+    assert [call["offset"] for call in client.calls] == [0, 0]
+
+
+def test_all_states_flag_skips_state_filter(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("INGEST_STATES", "Madhya Pradesh")
+    code, summary, _output = _run_main(
+        monkeypatch,
+        capsys,
+        session,
+        StubClient([_page([_price(market="Test A")], total=1, offset=0)]),
+        ["--all-states"],
+    )
+    assert code == 0
+    assert summary["status"] == "ok"
+    assert summary["complete"] is True
+
+
 def test_empty_page_outcome_is_stored_when_the_message_column_is_missing(tmp_path: Path) -> None:
     engine = create_db_engine(f"sqlite:///{tmp_path / 'legacy.db'}")
     Base.metadata.create_all(bind=engine)
@@ -717,8 +781,8 @@ def test_workflow_is_scheduled_and_uses_repository_secrets() -> None:
     assert "secrets.DATA_GOV_API_KEY" in text
     assert "secrets.AGMARKNET_RESOURCE_ID" in text
     assert "secrets.DATABASE_URL" in text
-    assert "timeout-minutes: 90" in text
-    assert "timeout-minutes: 75" in text
+    assert text.count("timeout-minutes: 60") >= 1
+    assert "timeout-minutes: 90" not in text
     assert "contents: read" in text
     assert "cancel-in-progress: false" in text
     for line in text.splitlines():

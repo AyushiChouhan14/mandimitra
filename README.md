@@ -52,13 +52,23 @@ python -m app.services.agmarknet
 
 A live success response has `"status": "ok"` and `"source": "agmarknet"`. A failure has `"status": "error"`. The current daily resource does not accept a date filter. Arrival quantity is not in the price feed, so `arrival_tonnes` stays empty until the API sends it. `store_records` is what writes normalized rows into `prices`.
 
-`backend/scripts/ingest.py` pages through that resource and upserts the returned rows. It prints one progress line per page (page number, rows fetched, running total, elapsed seconds), then a JSON summary. It does not invent prices. A blank price on a later page leaves an existing stored price in place. `--max-pages 2` stops after two pages for a short test. An empty page before the reported total logs a warning with the page number and the rows still missing, retries with backoff, and stores that outcome on the ingest run. The JSON summary fields stay the same.
+`backend/scripts/ingest.py` pages through that resource and upserts the returned rows. By default it only requests states listed in `INGEST_STATES` (comma-separated, default `Madhya Pradesh`) using the API `filters[state]` parameter, one page series per state. `--all-states` ignores that filter. It prints one progress line per page, then a JSON summary. It does not invent prices. A blank price on a later page leaves an existing stored price in place.
+
+Optional env vars:
+
+- `AGMARKNET_PAGE_SIZE` — rows per request (default `200`, max `1000`)
+- `AGMARKNET_TIMEOUT_SECONDS` — HTTP read timeout (default `300`)
+- `AGMARKNET_MAX_RETRIES` — attempts per page (default `5`), with exponential backoff and jitter
+- `INGEST_STATES` — comma-separated state names (default `Madhya Pradesh`)
+
+`--max-pages 2` stops after two pages for a short test and reports `"status": "partial"` with exit code 0. Real failures exit 1. An empty page before the reported total logs a warning, retries with backoff, and stores that outcome on the ingest run. Failed attempts add a secret-safe `last_error` field (exception type and HTTP status when present).
 
 ```bash
 cd backend
 source .venv/bin/activate
 python scripts/ingest.py
 python scripts/ingest.py --max-pages 2
+python scripts/ingest.py --all-states
 ```
 
 ## Hosted PostgreSQL
@@ -89,4 +99,4 @@ Create repository secrets from the GitHub repository page: Settings → Secrets 
 
 Manual run: Actions → Daily AGMARKNET ingestion → Run workflow.
 
-The job installs `backend/requirements.txt` with Python 3.11 and runs `python backend/scripts/ingest.py` from the repository root. A non-zero exit fails the job. The process exits 0 when the JSON status is `"ok"` or `"ok_unverified"`. `"partial"` and `"error"` exit 1. A reported API total of 0 is ignored. Rows from earlier pages stay stored. The script does not copy an existing SQLite file into PostgreSQL.
+The job installs `backend/requirements.txt` with Python 3.11 and runs `python backend/scripts/ingest.py` from the repository root. Job and step timeouts are 60 minutes. A non-zero exit fails the job. The process exits 0 when the JSON status is `"ok"`, `"ok_unverified"`, or `"partial"`. Only `"error"` exits 1. A reported API total of 0 is ignored. Rows from earlier pages stay stored. The script does not copy an existing SQLite file into PostgreSQL.

@@ -20,6 +20,7 @@ from app.services.agmarknet import (
     UpsertCounts,
     normalize_record,
     store_records,
+    timeout_seconds_from_env,
 )
 
 _API_KEY = "test-key"
@@ -71,7 +72,7 @@ def test_successful_api_response(session: Session) -> None:
 
     with _client(handler) as client:
         assert client.timeout.connect == 10.0
-        assert client.timeout.read == 120.0
+        assert client.timeout.read == 300.0
         page = client.fetch_page(
             state="Test State",
             district="Test District",
@@ -296,6 +297,13 @@ def test_missing_api_key_is_rejected() -> None:
     with pytest.raises(AgmarknetError, match="DATA_GOV_API_KEY is not set") as caught:
         AgmarknetClient.from_settings(settings)
     assert _API_KEY not in str(caught.value)
+
+
+def test_timeout_seconds_env_default_and_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AGMARKNET_TIMEOUT_SECONDS", raising=False)
+    assert timeout_seconds_from_env() == 300.0
+    monkeypatch.setenv("AGMARKNET_TIMEOUT_SECONDS", "180")
+    assert timeout_seconds_from_env() == 180.0
 
 
 def test_unrecognized_price_unit_is_rejected() -> None:

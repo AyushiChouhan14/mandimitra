@@ -5,9 +5,11 @@ prices. Run it from ``backend`` so ``app`` can be imported:
 
     python scripts/ingest.py
     python scripts/ingest.py --max-pages 2
+    python scripts/ingest.py --all-states
 
-Progress lines are printed before the JSON summary. ``--max-pages`` stops
-after that many stored pages for a short test run.
+By default only ``INGEST_STATES`` (Madhya Pradesh) are fetched. Progress lines
+are printed before the JSON summary. ``--max-pages`` stops early with status
+``partial`` and exit code 0.
 """
 
 from __future__ import annotations
@@ -16,9 +18,10 @@ import argparse
 import datetime as dt
 import json
 import os
+import random
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -42,16 +45,25 @@ from app.services.agmarknet import (
     store_records,
 )
 
-DEFAULT_PAGE_SIZE = 1000
+DEFAULT_PAGE_SIZE = 200
 MAX_PAGE_SIZE = 1000
 MAX_PAGES = 5000
-MAX_ATTEMPTS = 5
+DEFAULT_MAX_RETRIES = 5
+MAX_ATTEMPTS = DEFAULT_MAX_RETRIES
+DEFAULT_INGEST_STATES = ("Madhya Pradesh",)
 _RETRY_STATUSES = {429, 500, 502, 503}
 _RETRY_MESSAGES = {"AGMARKNET request timed out", "AGMARKNET request failed"}
+_SUCCESS_STATUSES = {"ok", "ok_unverified", "partial"}
 
 
 class PageClient(Protocol):
-    def fetch_page(self, *, limit: int, offset: int) -> AgmarknetPage:
+    def fetch_page(
+        self,
+        *,
+        limit: int,
+        offset: int,
+        state: str | None = None,
+    ) -> AgmarknetPage:
         """Return one validated AGMARKNET page."""
 
 
@@ -64,6 +76,8 @@ def run_ingestion(
     max_attempts: int = MAX_ATTEMPTS,
     max_pages: int = MAX_PAGES,
     clock: Callable[[], float] = time.monotonic,
+    states: Sequence[str] | None = None,
+    rng: Callable[[], float] = random.random,
 ) -> dict[str, object]:
     """Fetch pages and upsert them. Earlier pages stay stored if a later page fails."""
     if sleep is None:
@@ -84,15 +98,89 @@ def run_ingestion(
         "status": "ok",
         "updated": 0,
     }
-    offset = 0
-    previous_signature: tuple[tuple[object, ...], ...] | None = None
+    intentional_page_cap = max_pages < MAX_PAGES
+    series: list[str | None] = [None] if states is None else list(states)
+    if not series:
+        series = [None]
     seen_dates: list[object] = []
-    empty_tries = 0
     empty_outcome: str | None = None
     stop_reason = "capped"
     started = clock()
-    next_page = 1
+    pages_left = max_pages
+
+    for state in series:
+        if pages_left < 1:
+            stop_reason = "capped"
+            break
+        try:
+            stop_reason, empty_outcome = _ingest_state_series(
+                client=client,
+                session_factory=session_factory,
+                summary=summary,
+                page_size=page_size,
+                sleep=sleep,
+                max_attempts=max_attempts,
+                max_pages=pages_left,
+                clock=clock,
+                started=started,
+                seen_dates=seen_dates,
+                state=state,
+                rng=rng,
+                empty_outcome=empty_outcome,
+            )
+        except AgmarknetError:
+            if seen_dates:
+                summary["data_date"] = max(seen_dates).isoformat()
+            return _record_run(session_factory, summary, empty_outcome=empty_outcome)
+        pages_left = max_pages - int(summary["pages"])
+        if stop_reason in {"stalled", "short", "capped", "db_error"}:
+            break
+
+    if seen_dates:
+        summary["data_date"] = max(seen_dates).isoformat()
+    summary["complete"] = stop_reason == "total"
+
+    if summary.get("status") == "error":
+        return _record_run(session_factory, summary, empty_outcome=empty_outcome)
+    if stop_reason == "stalled":
+        summary["status"] = "error"
+        summary["message"] = "Pagination stalled on a repeated page."
+    elif stop_reason == "capped":
+        summary["status"] = "partial" if intentional_page_cap else "error"
+        summary["message"] = "Pagination stopped after the maximum number of pages."
+    elif stop_reason == "short":
+        summary["status"] = "error"
+        summary["message"] = "Pagination stopped on an empty page before the reported total."
+    elif stop_reason == "unknown":
+        _mark_unknown_total(summary, session_factory)
+    return _record_run(session_factory, summary, empty_outcome=empty_outcome)
+
+
+def _ingest_state_series(
+    *,
+    client: PageClient,
+    session_factory: sessionmaker[Session],
+    summary: dict[str, object],
+    page_size: int,
+    sleep: Callable[[float], None],
+    max_attempts: int,
+    max_pages: int,
+    clock: Callable[[], float],
+    started: float,
+    seen_dates: list[object],
+    state: str | None,
+    rng: Callable[[], float],
+    empty_outcome: str | None,
+) -> tuple[str, str | None]:
+    """Page one filtered (or unfiltered) series. Returns (stop_reason, empty_outcome)."""
+    offset = 0
+    previous_signature: tuple[tuple[object, ...], ...] | None = None
+    empty_tries = 0
+    stop_reason = "capped"
+    next_page = int(summary["pages"]) + 1
     completed_pages = 0
+    series_api_total: int | None = None
+    state_total_recorded = False
 
     while completed_pages < max_pages:
         try:
@@ -100,50 +188,56 @@ def run_ingestion(
                 client,
                 limit=page_size,
                 offset=offset,
+                state=state,
                 sleep=sleep,
                 max_attempts=max_attempts,
+                rng=rng,
             )
         except AgmarknetError as exc:
             summary["retries"] = int(summary["retries"]) + _attempts_used(exc)
-            return _record_run(
-                session_factory,
-                _fail(summary, str(exc), exc.status_code, last_error=_error_detail(exc)),
-                empty_outcome=empty_outcome,
-            )
+            _fail(summary, str(exc), exc.status_code, last_error=_error_detail(exc))
+            raise
         summary["retries"] = int(summary["retries"]) + retries
         summary["pages"] = int(summary["pages"]) + 1
-        # A missing total, or a reported total of 0, is not a real count.
         if isinstance(page.total, int) and page.total > 0:
-            summary["api_total"] = page.total
+            series_api_total = page.total
+            if not state_total_recorded:
+                current = summary["api_total"]
+                summary["api_total"] = (int(current) if isinstance(current, int) else 0) + page.total
+                state_total_recorded = True
 
         received_now = len(page.records) + page.rejected
         summary["received"] = int(summary["received"]) + received_now
         summary["rejected"] = int(summary["rejected"]) + page.rejected
         if received_now == 0:
-            # Keep earlier commits. One empty response is not the end while a
-            # positive total still says rows remain; data.gov.in sometimes
-            # returns an empty page in the middle of a snapshot.
-            reported_total = summary["api_total"]
             still_expected = (
-                isinstance(reported_total, int) and reported_total > 0 and offset < reported_total
+                isinstance(series_api_total, int)
+                and series_api_total > 0
+                and offset < series_api_total
             )
             empty_tries += 1
             if still_expected:
-                missing = int(reported_total) - offset
-                _log_empty_page(next_page, missing)
+                missing = int(series_api_total) - offset
+                _log_empty_page(next_page, missing, state=state)
                 empty_outcome = f"empty page {next_page}, {missing} rows still missing"
             if still_expected and empty_tries < max_attempts:
                 summary["retries"] = int(summary["retries"]) + 1
-                sleep(min(2.0 * (2 ** (empty_tries - 1)), 30.0))
+                sleep(_backoff_delay(empty_tries - 1, rng=rng))
                 continue
             empty_tries = 0
             if still_expected:
                 stop_reason = "short"
-            elif isinstance(reported_total, int) and reported_total > 0:
+            elif isinstance(series_api_total, int) and series_api_total > 0:
                 stop_reason = "total"
             else:
                 stop_reason = "unknown"
-            _log_progress(next_page, 0, int(summary["received"]), clock() - started)
+            _log_progress(
+                next_page,
+                0,
+                int(summary["received"]),
+                clock() - started,
+                state=state,
+            )
             completed_pages += 1
             break
         empty_tries = 0
@@ -163,41 +257,33 @@ def run_ingestion(
             with session_factory() as session:
                 counts = store_records(session, page.records)
         except SQLAlchemyError:
-            return _fail(summary, "Could not write prices to the database.", None)
+            _fail(summary, "Could not write prices to the database.", None)
+            return "db_error", empty_outcome
         summary["inserted"] = int(summary["inserted"]) + counts.inserted
         summary["updated"] = int(summary["updated"]) + counts.updated
         summary["rejected"] = int(summary["rejected"]) + counts.rejected
         seen_dates.extend(record.date for record in page.records)
         offset += received_now
-        _log_progress(next_page, received_now, int(summary["received"]), clock() - started)
+        _log_progress(
+            next_page,
+            received_now,
+            int(summary["received"]),
+            clock() - started,
+            state=state,
+        )
         next_page += 1
         completed_pages += 1
-        reported_total = summary["api_total"]
-        if isinstance(reported_total, int) and reported_total > 0 and offset >= reported_total:
+        if isinstance(series_api_total, int) and offset >= series_api_total:
             stop_reason = "total"
             break
     else:
         stop_reason = "capped"
 
-    if seen_dates:
-        summary["data_date"] = max(seen_dates).isoformat()
-    summary["complete"] = stop_reason == "total"
-    if stop_reason == "stalled":
-        summary["status"] = "error"
-        summary["message"] = "Pagination stalled on a repeated page."
-    elif stop_reason == "capped":
-        summary["status"] = "error"
-        summary["message"] = "Pagination stopped after the maximum number of pages."
-    elif stop_reason == "short":
-        summary["status"] = "error"
-        summary["message"] = "Pagination stopped on an empty page before the reported total."
-    elif stop_reason == "unknown":
-        _mark_unknown_total(summary, session_factory)
-    return _record_run(session_factory, summary, empty_outcome=empty_outcome)
+    return stop_reason, empty_outcome
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Print a JSON summary. Exit 1 unless the run finished the available pages."""
+    """Print a JSON summary. Exit 1 only for real failures."""
     args = _parse_args([] if argv is None else argv)
     hosted_error = github_actions_database_error()
     if hosted_error is not None:
@@ -206,11 +292,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         init_db()
         page_size = page_size_from_env()
+        max_attempts = max_retries_from_env()
         client = AgmarknetClient.from_settings()
     except AgmarknetError as exc:
         payload: dict[str, object] = {"message": str(exc), "source": "agmarknet", "status": "error"}
         if exc.status_code is not None:
             payload["http_status"] = exc.status_code
+        if exc.detail:
+            payload["last_error"] = redact_sensitive(exc.detail)
         _print_summary(payload)
         return 1
     except Exception:
@@ -224,6 +313,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     page_limit = MAX_PAGES if args.max_pages is None else args.max_pages
+    states = None if args.all_states else states_from_env()
     try:
         with client:
             summary = run_ingestion(
@@ -231,12 +321,14 @@ def main(argv: list[str] | None = None) -> int:
                 session_factory=SessionLocal,
                 page_size=page_size,
                 max_pages=page_limit,
+                max_attempts=max_attempts,
+                states=states,
             )
     except Exception:
         _print_summary({"message": "Ingestion failed.", "source": "agmarknet", "status": "error"})
         return 1
     _print_summary(summary)
-    if summary.get("status") in {"ok", "ok_unverified"}:
+    if summary.get("status") in _SUCCESS_STATUSES:
         return 0
     return 1
 
@@ -259,6 +351,11 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         default=None,
         help=f"Stop after this many pages (1 to {MAX_PAGES}). For a short test run.",
     )
+    parser.add_argument(
+        "--all-states",
+        action="store_true",
+        help="Fetch every state. Ignores INGEST_STATES.",
+    )
     return parser.parse_args(argv)
 
 
@@ -275,12 +372,23 @@ def _log_line(line: str) -> None:
     print(line, flush=True)
 
 
-def _log_progress(page_number: int, fetched: int, running: int, elapsed: float) -> None:
-    _log_line(f"page {page_number} fetched {fetched} running {running} elapsed {elapsed:.1f}s")
+def _log_progress(
+    page_number: int,
+    fetched: int,
+    running: int,
+    elapsed: float,
+    *,
+    state: str | None = None,
+) -> None:
+    suffix = f" state={state}" if state else ""
+    _log_line(
+        f"page {page_number} fetched {fetched} running {running} elapsed {elapsed:.1f}s{suffix}"
+    )
 
 
-def _log_empty_page(page_number: int, missing: int) -> None:
-    _log_line(f"warning: empty page {page_number}, {missing} rows still missing")
+def _log_empty_page(page_number: int, missing: int, *, state: str | None = None) -> None:
+    suffix = f" state={state}" if state else ""
+    _log_line(f"warning: empty page {page_number}, {missing} rows still missing{suffix}")
 
 
 def ensure_ingest_run_columns(bind: Engine) -> None:
@@ -307,18 +415,48 @@ def page_size_from_env() -> int:
     return size
 
 
+def max_retries_from_env() -> int:
+    raw = os.getenv("AGMARKNET_MAX_RETRIES", "").strip()
+    if not raw:
+        return DEFAULT_MAX_RETRIES
+    if not raw.isdigit():
+        raise AgmarknetError("AGMARKNET_MAX_RETRIES must be an integer of at least 1.")
+    value = int(raw)
+    if value < 1:
+        raise AgmarknetError("AGMARKNET_MAX_RETRIES must be an integer of at least 1.")
+    return value
+
+
+def states_from_env() -> list[str]:
+    raw = os.getenv("INGEST_STATES")
+    if raw is None:
+        return list(DEFAULT_INGEST_STATES)
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    return parts or list(DEFAULT_INGEST_STATES)
+
+
+def _backoff_delay(failed_attempt_index: int, *, rng: Callable[[], float] = random.random) -> float:
+    """Exponential backoff with jitter. Index 0 → about 2s when rng returns 0.5."""
+    base = min(2.0 * (2**failed_attempt_index), 30.0)
+    return base * (0.5 + rng())
+
+
 def _fetch_with_retry(
     client: PageClient,
     *,
     limit: int,
     offset: int,
+    state: str | None,
     sleep: Callable[[float], None],
     max_attempts: int,
+    rng: Callable[[], float],
 ) -> tuple[AgmarknetPage, int]:
-    delay = 2.0
     for attempt in range(1, max_attempts + 1):
         try:
-            return client.fetch_page(limit=limit, offset=offset), attempt - 1
+            return (
+                client.fetch_page(limit=limit, offset=offset, state=state),
+                attempt - 1,
+            )
         except AgmarknetError as exc:
             detail = _error_detail(exc)
             _log_line(f"warning: AGMARKNET attempt {attempt} failed: {detail}")
@@ -326,8 +464,7 @@ def _fetch_with_retry(
                 exc._attempts = attempt - 1  # noqa: SLF001
                 exc.detail = detail
                 raise
-            sleep(delay)
-            delay = min(delay * 2, 30.0)
+            sleep(_backoff_delay(attempt - 1, rng=rng))
     raise AgmarknetError(
         "AGMARKNET request failed",
         detail=format_request_error(exception_type="AgmarknetError"),
@@ -423,7 +560,7 @@ def _record_run(
             )
             session.commit()
     except SQLAlchemyError:
-        if summary.get("status") in {"ok", "ok_unverified"}:
+        if summary.get("status") in _SUCCESS_STATUSES:
             summary["status"] = "error"
             summary["complete"] = False
             summary["message"] = "Could not record the ingest run."
