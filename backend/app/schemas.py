@@ -58,10 +58,15 @@ class ComparisonItem(BaseModel):
     min_price: Decimal | None
     max_price: Decimal | None
     modal_price: Decimal | None
+    arrival_tonnes: Decimal | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    distance_km: float | None = None
 
 
 class ComparisonResponse(BaseModel):
     crop: str
     district: str
     data_date: dt.date
+    origin_mandi: str | None = None
     mandis: list[ComparisonItem]

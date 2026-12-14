@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.db import get_db
 from app.main import app
-from app.models import Price
+from app.models import Mandi, Price
 
 
 @pytest.fixture
@@ -136,18 +136,70 @@ def test_price_history_is_ordered_by_date(session: Session, client: TestClient) 
 
 
 def test_compare_orders_mandis_by_modal_price(session: Session, client: TestClient) -> None:
-    _add(session, market="Test Low", modal_price=Decimal("10.00"), min_price=Decimal("8.00"), max_price=Decimal("12.00"))
-    _add(session, market="Test High", modal_price=Decimal("40.00"), min_price=Decimal("30.00"), max_price=Decimal("45.00"))
+    _add(
+        session,
+        market="Test Low",
+        modal_price=Decimal("10.00"),
+        min_price=Decimal("8.00"),
+        max_price=Decimal("12.00"),
+        arrival_tonnes=Decimal("12.500"),
+    )
+    _add(
+        session,
+        market="Test High",
+        modal_price=Decimal("40.00"),
+        min_price=Decimal("30.00"),
+        max_price=Decimal("45.00"),
+        arrival_tonnes=Decimal("3.000"),
+    )
     _add(session, market="Test Unknown", modal_price=None, min_price=Decimal("5.00"), max_price=None)
     _add(session, market="Test Elsewhere", district="Bhopal", modal_price=Decimal("99.00"))
+    session.add_all(
+        [
+            Mandi(
+                name="Test High",
+                state="Madhya Pradesh",
+                district="Indore",
+                latitude=22.72,
+                longitude=75.86,
+            ),
+            Mandi(
+                name="Test Low",
+                state="Madhya Pradesh",
+                district="Indore",
+                latitude=22.72,
+                longitude=76.40,
+            ),
+            Mandi(
+                name="Test Unknown",
+                state="Madhya Pradesh",
+                district="Indore",
+                latitude=None,
+                longitude=None,
+            ),
+        ]
+    )
     session.commit()
 
-    response = client.get("/compare", params={"crop": "Test Wheat", "district": "Indore"})
+    response = client.get(
+        "/compare",
+        params={
+            "crop": "Test Wheat",
+            "district": "Indore",
+            "origin_mandi": "Test High",
+        },
+    )
 
     assert response.status_code == 200
     body = response.json()
     assert body["data_date"] == "2024-03-20"
+    assert body["origin_mandi"] == "Test High"
     assert [row["mandi"] for row in body["mandis"]] == ["Test High", "Test Low", "Test Unknown"]
     assert body["mandis"][0]["date"] == "2024-03-20"
     assert Decimal(str(body["mandis"][0]["modal_price"])) == Decimal("40.00")
+    assert Decimal(str(body["mandis"][0]["arrival_tonnes"])) == Decimal("3.000")
+    assert body["mandis"][0]["distance_km"] == 0.0
+    assert body["mandis"][1]["distance_km"] is not None
+    assert 50.0 < body["mandis"][1]["distance_km"] < 60.0
     assert body["mandis"][2]["modal_price"] is None
+    assert body["mandis"][2]["distance_km"] is None

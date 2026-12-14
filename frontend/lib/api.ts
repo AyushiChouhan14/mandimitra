@@ -33,6 +33,27 @@ export type HistoryResponse = {
   prices: HistoryPoint[];
 };
 
+export type ComparisonItem = {
+  mandi: string;
+  variety: string;
+  date: string;
+  min_price: string | number | null;
+  max_price: string | number | null;
+  modal_price: string | number | null;
+  arrival_tonnes: string | number | null;
+  latitude: number | null;
+  longitude: number | null;
+  distance_km: number | null;
+};
+
+export type ComparisonResponse = {
+  crop: string;
+  district: string;
+  data_date: string;
+  origin_mandi: string | null;
+  mandis: ComparisonItem[];
+};
+
 export class ApiError extends Error {
   status: number;
 
@@ -103,6 +124,33 @@ export function fetchPriceHistory(crop: string, mandi: string, days = 30) {
     mandi,
     days: String(days),
   });
+}
+
+export function fetchCompare(crop: string, district: string, originMandi?: string) {
+  const query: Record<string, string> = { crop, district };
+  if (originMandi) {
+    query.origin_mandi = originMandi;
+  }
+  return getJson<ComparisonResponse>("/compare", query);
+}
+
+/** Net rupees after transport and handling. Distance-null rows skip transport. */
+export function netProfitRupees(options: {
+  modalPrice: number | null;
+  quantityQuintals: number;
+  distanceKm: number | null;
+  transportPerKmPerQuintal: number;
+  handlingPerQuintal: number;
+}): number | null {
+  const { modalPrice, quantityQuintals, distanceKm, transportPerKmPerQuintal, handlingPerQuintal } =
+    options;
+  if (modalPrice === null || quantityQuintals <= 0) {
+    return null;
+  }
+  const distance = distanceKm ?? 0;
+  const perQuintal =
+    modalPrice - transportPerKmPerQuintal * distance - handlingPerQuintal;
+  return perQuintal * quantityQuintals;
 }
 
 export function toNumber(value: string | number | null | undefined): number | null {

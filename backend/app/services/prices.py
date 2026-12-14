@@ -6,7 +6,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Price
+from app.models import Mandi, Price
 from app.schemas import (
     ComparisonItem,
     ComparisonResponse,
@@ -17,6 +17,7 @@ from app.schemas import (
     MandiListResponse,
     PriceQuote,
 )
+from app.services.geo import haversine_km
 
 
 def list_crops(db: Session) -> CropListResponse | None:
@@ -88,7 +89,13 @@ def price_history(db: Session, crop: str, mandi: str, days: int) -> HistoryRespo
     )
 
 
-def compare_district(db: Session, crop: str, district: str) -> ComparisonResponse | None:
+def compare_district(
+    db: Session,
+    crop: str,
+    district: str,
+    *,
+    origin_mandi: str | None = None,
+) -> ComparisonResponse | None:
     rows = db.scalars(
         select(Price).where(Price.commodity == crop, Price.district == district)
     ).all()
@@ -103,23 +110,60 @@ def compare_district(db: Session, crop: str, district: str) -> ComparisonRespons
         same_day = [row for row in group if _as_date(row.date) == latest]
         chosen.append(min(same_day, key=lambda row: _modal_rank(row.modal_price, row.variety)))
     chosen.sort(key=lambda row: _modal_rank(row.modal_price, row.market))
-    items = [
-        ComparisonItem(
-            mandi=row.market,
-            variety=row.variety,
-            date=_as_date(row.date),
-            min_price=row.min_price,
-            max_price=row.max_price,
-            modal_price=row.modal_price,
+
+    origin = (
+        _mandi_coordinates(db, origin_mandi, district=district) if origin_mandi else None
+    )
+    items: list[ComparisonItem] = []
+    for row in chosen:
+        latitude, longitude = _mandi_coordinates(db, row.market, district=row.district)
+        distance_km = None
+        if origin is not None and latitude is not None and longitude is not None:
+            distance_km = round(
+                haversine_km(origin[0], origin[1], latitude, longitude),
+                1,
+            )
+        items.append(
+            ComparisonItem(
+                mandi=row.market,
+                variety=row.variety,
+                date=_as_date(row.date),
+                min_price=row.min_price,
+                max_price=row.max_price,
+                modal_price=row.modal_price,
+                arrival_tonnes=row.arrival_tonnes,
+                latitude=latitude,
+                longitude=longitude,
+                distance_km=distance_km,
+            )
         )
-        for row in chosen
-    ]
     return ComparisonResponse(
         crop=crop,
         district=district,
         data_date=max(item.date for item in items),
+        origin_mandi=origin_mandi,
         mandis=items,
     )
+
+
+def _mandi_coordinates(
+    db: Session,
+    name: str,
+    *,
+    district: str | None = None,
+) -> tuple[float | None, float | None]:
+    """Return lat/lon from the mandis table. Missing rows stay null — never invented."""
+    query = select(Mandi).where(Mandi.name == name)
+    if district:
+        query = query.where(Mandi.district == district)
+    row = db.scalars(query.limit(1)).first()
+    if row is None and district:
+        row = db.scalars(select(Mandi).where(Mandi.name == name).limit(1)).first()
+    if row is None:
+        return (None, None)
+    if row.latitude is None or row.longitude is None:
+        return (None, None)
+    return (float(row.latitude), float(row.longitude))
 
 
 def _quote(row: Price) -> PriceQuote:

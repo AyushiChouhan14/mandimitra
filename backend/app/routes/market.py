@@ -81,12 +81,22 @@ def get_price_history(
 def get_comparison(
     crop: str = Query(..., min_length=1),
     district: str = Query(..., min_length=1),
+    origin_mandi: str | None = Query(
+        default=None,
+        description="Home mandi name. Distance uses haversine from this mandi's coordinates.",
+    ),
     db: Session = Depends(get_db),
 ) -> ComparisonResponse:
     """Compare the latest stored price for each mandi in a district."""
     selected_crop = _required_text(crop, "crop")
     selected_district = _required_text(district, "district")
-    result = compare_district(db, selected_crop, selected_district)
+    home = _optional_text(origin_mandi)
+    result = compare_district(
+        db,
+        selected_crop,
+        selected_district,
+        origin_mandi=home,
+    )
     if result is None:
         raise HTTPException(
             status_code=404,

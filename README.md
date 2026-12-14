@@ -23,7 +23,7 @@ npm install
 npm run dev
 ```
 
-Open http://127.0.0.1:3000. Set `NEXT_PUBLIC_API_BASE_URL` in `frontend/.env.local` (default `http://127.0.0.1:8000`). The Home page loads crops, mandis, latest modal price, a min–max bar, and a 30-day chart from the FastAPI backend. Start the API first so those requests succeed.
+Open http://127.0.0.1:3000. Set `NEXT_PUBLIC_API_BASE_URL` in `frontend/.env.local` (default `http://127.0.0.1:8000`). The Home page loads crops, mandis, latest modal price, a min–max bar, and a 30-day chart from the FastAPI backend. Compare lists district mandis by modal price with haversine distance from a home mandi (coordinates from the `mandis` table), arrival volume, and a net-profit calculator; the best net option gets a turmeric badge. Start the API first so those requests succeed.
 
 ## Backend
 
