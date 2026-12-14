@@ -12,6 +12,18 @@ AI-powered mandi price advisor for Indian farmers. It helps decide whether to se
 
 Copy `.env.example` to `.env` and fill in the keys. Do not commit `.env`.
 
+## Frontend
+
+Next.js App Router app with Tailwind. Design tokens match the mandi rate board: cream, sand, ink, green, turmeric, up, and down. Headings use Fraunces; body uses Mukta with a Devanagari subset. Shared UI lives in `frontend/components/ui` (Button, Card, PriceTag, Badge, Select). Top nav: Home, Compare, Ask, Alerts, plus हिंदी/English.
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open http://127.0.0.1:3000. The home page is a sample board layout only — it does not show live mandi prices until the API is wired in.
+
 ## Backend
 
 ```bash

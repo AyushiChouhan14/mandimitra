@@ -1,0 +1,34 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    @apply scroll-smooth;
+  }
+
+  body {
+    @apply bg-cream text-ink font-body antialiased;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    @apply font-display font-semibold tracking-tight text-ink;
+  }
+
+  a {
+    @apply text-green underline-offset-2;
+  }
+
+  :focus-visible {
+    @apply outline outline-2 outline-offset-2 outline-green;
+  }
+}
+
+@layer utilities {
+  .rate-number {
+    @apply font-tabular tabular-nums tracking-tight;
+  }
+}
