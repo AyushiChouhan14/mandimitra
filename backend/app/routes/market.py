@@ -11,12 +11,16 @@ from app.models import Mandi
 from app.schemas import (
     ComparisonResponse,
     CropListResponse,
+    ForecastBlock,
+    ForecastDayRange,
     HistoryResponse,
     MandiListResponse,
     PriceQuote,
+    SignalResponse,
     WeatherDay,
     WeatherResponse,
 )
+from app.services.forecast import build_signal, load_daily_series, resolve_rain_for_mandi
 from app.services.prices import compare_district, latest_price, list_crops, list_mandis, price_history
 from app.services.weather import WeatherError, fetch_forecast, rain_warning_for
 
@@ -110,6 +114,52 @@ def get_comparison(
             detail=f"No comparison prices found for {selected_crop} in {selected_district}.",
         )
     return result
+
+
+@router.get("/signal", response_model=SignalResponse, tags=["forecast"])
+def get_signal(
+    crop: str = Query(..., min_length=1, description="Crop name. Matches the stored commodity."),
+    mandi: str = Query(..., min_length=1, description="Mandi name. Matches the stored market."),
+    db: Session = Depends(get_db),
+) -> SignalResponse:
+    """Sell / Wait / Watch from stored prices, simple forecast, arrivals, and rain."""
+    selected_crop = _required_text(crop, "crop")
+    selected_mandi = _required_text(mandi, "mandi")
+    series = load_daily_series(db, selected_crop, selected_mandi)
+    if not series:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No stored prices for {selected_crop} at {selected_mandi}.",
+        )
+    rain_days = resolve_rain_for_mandi(db, selected_mandi)
+    result = build_signal(series, rain_days=rain_days)
+    forecast_block: ForecastBlock | None = None
+    if result.forecast is not None:
+        forecast_block = ForecastBlock(
+            method=result.forecast.method,
+            range_low=result.forecast.range_low,
+            range_high=result.forecast.range_high,
+            days=[
+                ForecastDayRange(
+                    date=day.date,
+                    point=day.point,
+                    low=day.low,
+                    high=day.high,
+                )
+                for day in result.forecast.days
+            ],
+        )
+    return SignalResponse(
+        crop=selected_crop,
+        mandi=selected_mandi,
+        data_date=result.data_date,
+        signal=result.signal,
+        confidence=result.confidence,
+        confidence_note=result.confidence_note,
+        reasons=result.reasons,
+        history_days=result.history_days,
+        forecast=forecast_block,
+    )
 
 
 @router.get("/weather", response_model=WeatherResponse, tags=["weather"])

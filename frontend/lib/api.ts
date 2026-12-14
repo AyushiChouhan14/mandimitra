@@ -180,6 +180,37 @@ export function fetchWeather(mandi: string) {
   return getJson<WeatherResponse>("/weather", { mandi });
 }
 
+export type ForecastDayRange = {
+  date: string;
+  point: number;
+  low: number;
+  high: number;
+};
+
+export type ForecastBlock = {
+  method: string;
+  days: ForecastDayRange[];
+  range_low: number;
+  range_high: number;
+};
+
+export type SignalResponse = {
+  crop: string;
+  mandi: string;
+  data_date: string;
+  signal: "Sell" | "Wait" | "Watch" | string;
+  confidence: "low" | "medium" | "high" | string;
+  confidence_note: string;
+  reasons: string[];
+  forecast: ForecastBlock | null;
+  history_days: number;
+  disclaimer: string;
+};
+
+export function fetchSignal(crop: string, mandi: string) {
+  return getJson<SignalResponse>("/signal", { crop, mandi });
+}
+
 /** Net rupees after transport and handling. Distance-null rows skip transport. */
 export function netProfitRupees(options: {
   modalPrice: number | null;
@@ -214,6 +245,14 @@ export function formatRupees(value: number | null): string {
   return new Intl.NumberFormat("en-IN", {
     maximumFractionDigits: 0,
   }).format(Math.round(value));
+}
+
+/** Format the 7-day range for UI; null forecast shows an em dash. */
+export function formatSignalRange(forecast: ForecastBlock | null): string {
+  if (!forecast) {
+    return "—";
+  }
+  return `${formatRupees(forecast.range_low)} – ${formatRupees(forecast.range_high)}`;
 }
 
 /** One modal point per market date for charts and 7-day comparison. */

@@ -162,6 +162,7 @@ def test_compare_orders_mandis_by_modal_price(session: Session, client: TestClie
                 district="Indore",
                 latitude=22.72,
                 longitude=75.86,
+                coord_source="exact",
             ),
             Mandi(
                 name="Test Low",
@@ -169,6 +170,7 @@ def test_compare_orders_mandis_by_modal_price(session: Session, client: TestClie
                 district="Indore",
                 latitude=22.72,
                 longitude=76.40,
+                coord_source="district_centre",
             ),
             Mandi(
                 name="Test Unknown",
@@ -199,7 +201,10 @@ def test_compare_orders_mandis_by_modal_price(session: Session, client: TestClie
     assert Decimal(str(body["mandis"][0]["modal_price"])) == Decimal("40.00")
     assert Decimal(str(body["mandis"][0]["arrival_tonnes"])) == Decimal("3.000")
     assert body["mandis"][0]["distance_km"] == 0.0
+    assert body["mandis"][0]["coord_source"] == "exact"
     assert body["mandis"][1]["distance_km"] is not None
     assert 50.0 < body["mandis"][1]["distance_km"] < 60.0
+    assert body["mandis"][1]["coord_source"] == "district_centre"
     assert body["mandis"][2]["modal_price"] is None
     assert body["mandis"][2]["distance_km"] is None
+    assert body["mandis"][2]["coord_source"] is None

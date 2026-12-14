@@ -35,9 +35,26 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload
 ```
 
-Open http://127.0.0.1:8000/docs for the interactive API. The health check is http://127.0.0.1:8000/health.
+Open http://127.0.0.1:8000/docs for the interactive API. The health check is http://127.0.0.1:8000/health (`sample_mode` is included when `SAMPLE_MODE=true`).
 
 Local development uses SQLite at `backend/mandimitra.db` when `DATABASE_URL` is empty. A PostgreSQL `DATABASE_URL` selects the hosted database instead. Tables are created when the API starts. Changing `DATABASE_URL` does not copy rows out of the SQLite file.
+
+`SAMPLE_MODE=true` forces `backend/sample.db` and shows a **SAMPLE DATA** banner in the frontend. The API refuses to start if `SAMPLE_MODE` is on while `DATABASE_URL` still points at live Postgres. Seed fake practice rows with:
+
+```bash
+cd backend
+source .venv/bin/activate
+# Unset live DATABASE_URL for the seed command only — it writes sample.db only.
+env -u DATABASE_URL python scripts/seed_sample.py
+```
+
+Fill missing mandi coordinates (Open-Meteo; labels `exact` or `district_centre`):
+
+```bash
+cd backend
+source .venv/bin/activate
+python scripts/fill_mandi_coords.py
+```
 
 Price routes read stored rows. `crop` is the commodity and `mandi` is the market. List responses include `data_date`, the latest market date in that response. A single price includes its own `date`.
 
@@ -46,6 +63,16 @@ Price routes read stored rows. `crop` is the commodity and `mandi` is the market
 - `GET /prices/latest?crop=&mandi=`
 - `GET /prices/history?crop=&mandi=&days=30`
 - `GET /compare?crop=&district=`
+- `GET /signal?crop=&mandi=` — Sell / Wait / Watch with reasons and a 7-day price range (informational only)
+
+```bash
+cd backend
+source .venv/bin/activate
+python scripts/eval_forecast.py
+# optional: python scripts/eval_forecast.py --crop Wheat --mandi "Indore APMC"
+```
+
+Eval prints baseline vs model MAE on held-out days. LightGBM is used when history is long enough; otherwise moving averages + trend.
 
 ```bash
 cd backend
@@ -83,6 +110,21 @@ python scripts/ingest.py
 python scripts/ingest.py --max-pages 2
 python scripts/ingest.py --all-states
 ```
+
+### Mandi coordinates
+
+`backend/scripts/geocode_mandis.py` fills `mandis.latitude` / `longitude` for markets seen in `prices`. It never invents coordinates.
+
+1. Optional hand fixes in `backend/data/manual_coords.csv` (`market,district,state,latitude,longitude`) are applied first (`coord_source=manual`).
+2. Otherwise it queries the free Open-Meteo Geocoding API (`countryCode=IN`), trying `market, district, state`, then the district name. A result whose `admin1` matches the state is preferred.
+3. `coord_source` is `market` or `district_fallback`. `coord_checked` is set after an attempt. Rows that already have coordinates are skipped.
+
+```bash
+cd backend
+source .venv/bin/activate
+python scripts/geocode_mandis.py
+```
+
 
 ## Hosted PostgreSQL
 

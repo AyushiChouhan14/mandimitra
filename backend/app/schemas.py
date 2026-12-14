@@ -90,3 +90,33 @@ class WeatherResponse(BaseModel):
     rain_warning: bool
     rain_warning_reason_en: str = ""
     rain_warning_reason_hi: str = ""
+
+
+class ForecastDayRange(BaseModel):
+    date: dt.date
+    point: float
+    low: float
+    high: float
+
+
+class ForecastBlock(BaseModel):
+    method: str
+    days: list[ForecastDayRange]
+    range_low: float
+    range_high: float
+
+
+class SignalResponse(BaseModel):
+    crop: str
+    mandi: str
+    data_date: dt.date
+    signal: str
+    confidence: str
+    confidence_note: str
+    reasons: list[str]
+    forecast: ForecastBlock | None = None
+    history_days: int
+    disclaimer: str = (
+        "Informational only — not a guaranteed financial outcome. "
+        "Forecasts use stored prices and optional weather; they can be wrong."
+    )

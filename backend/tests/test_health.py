@@ -11,7 +11,7 @@ def test_health_docs_and_tables() -> None:
     with TestClient(app) as client:
         health = client.get("/health")
         assert health.status_code == 200
-        assert health.json() == {"status": "ok"}
+        assert health.json() == {"status": "ok", "sample_mode": False}
 
         docs = client.get("/docs")
         assert docs.status_code == 200

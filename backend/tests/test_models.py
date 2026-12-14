@@ -52,6 +52,8 @@ def test_tables_have_expected_columns(session: Session) -> None:
         "district",
         "latitude",
         "longitude",
+        "coord_source",
+        "coord_checked",
     }
     unique = inspector.get_unique_constraints("prices")
     assert any(
@@ -85,6 +87,8 @@ def test_mandi_round_trip(session: Session) -> None:
             district="Indore",
             latitude=22.72,
             longitude=75.86,
+            coord_source="manual",
+            coord_checked=True,
         )
     )
     session.commit()
@@ -93,3 +97,5 @@ def test_mandi_round_trip(session: Session) -> None:
     assert saved.name == "Indore"
     assert saved.latitude == pytest.approx(22.72)
     assert saved.longitude == pytest.approx(75.86)
+    assert saved.coord_source == "manual"
+    assert saved.coord_checked is True
