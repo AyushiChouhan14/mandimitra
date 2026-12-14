@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLanguage } from "@/components/LanguageProvider";
 import { MinMaxBar } from "@/components/MinMaxBar";
 import { PriceHistoryChart } from "@/components/PriceHistoryChart";
+import { SignalCard } from "@/components/SignalCard";
 import { WeatherStrip } from "@/components/WeatherStrip";
 import { Button, Card, PriceTag, Select, Skeleton } from "@/components/ui";
 import {
@@ -270,6 +271,8 @@ export default function HomePage() {
 
       {prices?.status === "ready" ? (
         <section className="flex flex-col gap-10" aria-live="polite">
+          <SignalCard crop={crop} mandi={mandi} />
+
           <Card className="flex flex-col gap-8 p-6 sm:p-8">
             <PriceTag
               size="lg"

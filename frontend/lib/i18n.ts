@@ -61,6 +61,15 @@ export const navCopy = {
     weatherRain: "rain",
     rainWarning:
       "Heavy rain expected in the next 3 days. It can affect transport and storage.",
+    signalSell: "Sell",
+    signalWait: "Wait",
+    signalWatch: "Watch",
+    signalRangeLabel: "Expected next week",
+    signalDisclaimer:
+      "This is guidance based on past data, not a guarantee.",
+    signalLoading: "Loading advice…",
+    signalError: "Advice could not be loaded.",
+    signalEmpty: "Not enough stored prices yet for sell / wait advice.",
   },
   hi: {
     brand: "मंडीमित्र",
@@ -122,6 +131,15 @@ export const navCopy = {
     weatherRain: "बारिश",
     rainWarning:
       "अगले 3 दिनों में भारी बारिश की संभावना है। इससे परिवहन और भंडारण प्रभावित हो सकता है।",
+    signalSell: "बेचें",
+    signalWait: "प्रतीक्षा",
+    signalWatch: "निगरानी",
+    signalRangeLabel: "अगले सप्ताह का अनुमान",
+    signalDisclaimer:
+      "यह पिछले आँकड़ों पर आधारित सलाह है, कोई गारंटी नहीं।",
+    signalLoading: "सलाह लोड हो रही है…",
+    signalError: "सलाह लोड नहीं हो सकी।",
+    signalEmpty: "बेचें / प्रतीक्षा सलाह के लिए पर्याप्त भाव नहीं हैं।",
   },
 } as const;
 
