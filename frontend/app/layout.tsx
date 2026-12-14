@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Fraunces, Mukta } from "next/font/google";
 
 import { LanguageProvider } from "@/components/LanguageProvider";
+import { SampleDataBanner } from "@/components/SampleDataBanner";
 import { SiteNav } from "@/components/SiteNav";
 
 import "./globals.css";
@@ -36,6 +37,7 @@ export default function RootLayout({
         <LanguageProvider>
           <div className="flex min-h-screen flex-col">
             <SiteNav />
+            <SampleDataBanner />
             <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
               {children}
             </main>

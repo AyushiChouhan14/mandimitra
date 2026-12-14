@@ -15,8 +15,8 @@ export function MinMaxBar({ min, max, modal, label = "Day range" }: MinMaxBarPro
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-baseline justify-between gap-3">
-        <p className="text-sm font-medium text-ink/80">{label}</p>
-        <p className="rate-number text-sm text-ink/70">
+        <p className="text-base font-medium text-ink/80">{label}</p>
+        <p className="rate-number text-base text-ink/70">
           {formatRupees(min)} – {formatRupees(max)}
         </p>
       </div>
@@ -37,7 +37,7 @@ export function MinMaxBar({ min, max, modal, label = "Day range" }: MinMaxBarPro
           />
         ) : null}
       </div>
-      <div className="flex justify-between text-xs text-ink/60">
+      <div className="flex justify-between text-base text-ink/60">
         <span>Min</span>
         <span>Modal</span>
         <span>Max</span>

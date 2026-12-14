@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  startTransition,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useLanguage } from "@/components/LanguageProvider";
 import { Badge, Button, Card, Select, Skeleton } from "@/components/ui";
@@ -68,41 +62,35 @@ export default function ComparePage() {
           return;
         }
         if (cropResponse.crops.length === 0 || mandiResponse.mandis.length === 0) {
-          startTransition(() => {
-            setLists({ status: "empty" });
-            setCrop("");
-            setHomeMandi("");
-          });
+          setLists({ status: "empty" });
+          setCrop("");
+          setHomeMandi("");
           return;
         }
-        startTransition(() => {
-          setLists({
-            status: "ready",
-            crops: cropResponse.crops,
-            mandis: mandiResponse.mandis,
-          });
-          setCrop((current) =>
-            current && cropResponse.crops.includes(current)
-              ? current
-              : cropResponse.crops[0],
-          );
-          setHomeMandi((current) => {
-            const names = mandiResponse.mandis.map((item) => item.mandi);
-            return current && names.includes(current) ? current : names[0];
-          });
+        setLists({
+          status: "ready",
+          crops: cropResponse.crops,
+          mandis: mandiResponse.mandis,
+        });
+        setCrop((current) =>
+          current && cropResponse.crops.includes(current)
+            ? current
+            : cropResponse.crops[0],
+        );
+        setHomeMandi((current) => {
+          const names = mandiResponse.mandis.map((item) => item.mandi);
+          return current && names.includes(current) ? current : names[0];
         });
       } catch (error) {
         if (cancelled) {
           return;
         }
-        startTransition(() => {
-          setLists({
-            status: "error",
-            message:
-              error instanceof ApiError
-                ? error.message
-                : "Could not load crops and mandis.",
-          });
+        setLists({
+          status: "error",
+          message:
+            error instanceof ApiError
+              ? error.message
+              : "Could not load crops and mandis.",
         });
       }
     })();
@@ -120,24 +108,22 @@ export default function ComparePage() {
       try {
         const data = await fetchCompare(crop, district, homeMandi);
         if (!cancelled) {
-          startTransition(() => setCompare({ status: "ready", data }));
+          setCompare({ status: "ready", data });
         }
       } catch (error) {
         if (cancelled) {
           return;
         }
-        startTransition(() => {
-          if (error instanceof ApiError && error.status === 404) {
-            setCompare({ status: "empty", message: copy.emptyCompare });
-            return;
-          }
-          setCompare({
-            status: "error",
-            message:
-              error instanceof ApiError
-                ? error.message
-                : "Could not load the comparison.",
-          });
+        if (error instanceof ApiError && error.status === 404) {
+          setCompare({ status: "empty", message: copy.emptyCompare });
+          return;
+        }
+        setCompare({
+          status: "error",
+          message:
+            error instanceof ApiError
+              ? error.message
+              : "Could not load the comparison.",
         });
       }
     })();
@@ -215,34 +201,20 @@ export default function ComparePage() {
         <p className="text-base leading-relaxed text-ink/80">{copy.compareSubtitle}</p>
       </header>
 
-      {lists.status === "loading" ? (
-        <div className="grid gap-6 sm:grid-cols-2" aria-busy="true">
-          <Skeleton className="h-16 w-full" />
-          <Skeleton className="h-16 w-full" />
-        </div>
-      ) : null}
-
-      {lists.status === "error" ? (
-        <StatusPanel
-          title={lists.message}
-          actionLabel={copy.retry}
-          onAction={() => {
-            setLists({ status: "loading" });
-            setListNonce((value) => value + 1);
-          }}
-        />
-      ) : null}
-
-      {lists.status === "empty" ? <StatusPanel title={copy.emptyLists} /> : null}
-
-      {lists.status === "ready" ? (
-        <div className="grid gap-6 sm:grid-cols-2">
+      <section className="flex flex-col gap-4" aria-live="polite">
+        <div
+          className="grid gap-6 sm:grid-cols-2"
+          aria-busy={lists.status === "loading"}
+        >
           <Select
             label={copy.crop}
             name="crop"
             options={cropOptions}
             value={crop}
-            placeholder={copy.pickCrop}
+            placeholder={
+              lists.status === "loading" ? copy.loadingLists : copy.pickCrop
+            }
+            disabled={lists.status !== "ready"}
             onChange={(event) => onCropChange(event.target.value)}
           />
           <Select
@@ -250,17 +222,39 @@ export default function ComparePage() {
             name="home-mandi"
             options={mandiOptions}
             value={homeMandi}
-            placeholder={copy.pickHomeMandi}
+            placeholder={
+              lists.status === "loading" ? copy.loadingLists : copy.pickHomeMandi
+            }
+            disabled={lists.status !== "ready"}
             onChange={(event) => onHomeChange(event.target.value)}
           />
         </div>
-      ) : null}
+
+        {lists.status === "loading" ? (
+          <p className="text-base text-ink/70">{copy.loadingLists}</p>
+        ) : null}
+
+        {lists.status === "error" ? (
+          <StatusPanel
+            title={lists.message}
+            actionLabel={copy.retry}
+            onAction={() => {
+              setLists({ status: "loading" });
+              setListNonce((value) => value + 1);
+            }}
+          />
+        ) : null}
+
+        {lists.status === "empty" ? (
+          <StatusPanel title={copy.emptyLists} />
+        ) : null}
+      </section>
 
       {lists.status === "ready" ? (
         <Card className="flex flex-col gap-5 p-6 sm:p-8">
           <div className="flex flex-col gap-2">
             <h2 className="text-xl sm:text-2xl">{copy.profitTitle}</h2>
-            <p className="text-sm text-ink/70">{copy.profitHint}</p>
+            <p className="text-base text-ink/70">{copy.profitHint}</p>
           </div>
           <div className="grid gap-5 sm:grid-cols-3">
             <NumberField
@@ -314,7 +308,7 @@ export default function ComparePage() {
 
       {compare?.status === "ready" ? (
         <section className="flex flex-col gap-4" aria-live="polite">
-          <p className="text-sm text-ink/70">
+          <p className="text-base text-ink/70">
             {copy.dataAsOf}{" "}
             <time dateTime={compare.data.data_date} className="rate-number text-ink">
               {compare.data.data_date}
@@ -325,9 +319,9 @@ export default function ComparePage() {
               {selectedHome ? ` · from ${selectedHome.mandi}` : ""}
             </span>
           </p>
-          <p className="text-sm text-ink/60">{copy.missingCoords}</p>
+          <p className="text-base text-ink/60">{copy.missingCoords}</p>
           <Card padded={false} className="overflow-x-auto">
-            <table className="w-full min-w-[40rem] border-collapse text-left text-sm sm:text-base">
+            <table className="w-full min-w-[40rem] border-collapse text-left text-base">
               <thead>
                 <tr className="border-b border-sand bg-sand/40">
                   <th className="px-4 py-3 font-medium">{copy.colMandi}</th>
@@ -347,6 +341,8 @@ export default function ComparePage() {
                     isBest={bestMandi === item.mandi}
                     bestLabel={copy.bestBadge}
                     kmLabel={copy.km}
+                    approxLabel={copy.approxDistance}
+                    unavailableLabel={copy.distanceUnavailable}
                   />
                 ))}
               </tbody>
@@ -365,6 +361,8 @@ function CompareRow({
   isBest,
   bestLabel,
   kmLabel,
+  approxLabel,
+  unavailableLabel,
 }: {
   item: ComparisonItem;
   modal: number | null;
@@ -372,7 +370,16 @@ function CompareRow({
   isBest: boolean;
   bestLabel: string;
   kmLabel: string;
+  approxLabel: string;
+  unavailableLabel: string;
 }) {
+  const distanceLabel = formatDistanceLabel(
+    item,
+    kmLabel,
+    approxLabel,
+    unavailableLabel,
+  );
+
   return (
     <tr
       className={[
@@ -387,9 +394,7 @@ function CompareRow({
         </div>
       </td>
       <td className="rate-number px-4 py-3 align-middle text-ink/80">
-        {item.distance_km === null || item.distance_km === undefined
-          ? "—"
-          : `${item.distance_km.toFixed(1)} ${kmLabel}`}
+        {distanceLabel}
       </td>
       <td className="rate-number px-4 py-3 align-middle">
         {modal === null ? "—" : `₹${formatRupees(modal)}`}
@@ -414,6 +419,22 @@ function formatArrival(value: string | number | null): string {
   }).format(tonnes);
 }
 
+function formatDistanceLabel(
+  item: ComparisonItem,
+  kmLabel: string,
+  approxLabel: string,
+  unavailableLabel: string,
+): string {
+  if (item.distance_km === null || item.distance_km === undefined) {
+    return unavailableLabel;
+  }
+  const value = `${item.distance_km.toFixed(1)} ${kmLabel}`;
+  if (item.coord_source === "district_centre") {
+    return `${value} ${approxLabel}`;
+  }
+  return value;
+}
+
 function NumberField({
   label,
   name,
@@ -431,7 +452,7 @@ function NumberField({
 }) {
   return (
     <label className="flex flex-col gap-2 font-body text-ink">
-      <span className="text-sm font-medium">{label}</span>
+      <span className="text-base font-medium">{label}</span>
       <input
         type="number"
         name={name}

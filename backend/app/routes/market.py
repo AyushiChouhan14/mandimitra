@@ -1,17 +1,24 @@
-"""Read-only crop, mandi, and price routes."""
+"""Read-only crop, mandi, price, and weather routes."""
+
+import datetime as dt
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import get_db
+from app.models import Mandi
 from app.schemas import (
     ComparisonResponse,
     CropListResponse,
     HistoryResponse,
     MandiListResponse,
     PriceQuote,
+    WeatherDay,
+    WeatherResponse,
 )
 from app.services.prices import compare_district, latest_price, list_crops, list_mandis, price_history
+from app.services.weather import WeatherError, fetch_forecast, rain_warning_for
 
 router = APIRouter(tags=["prices"])
 
@@ -105,6 +112,69 @@ def get_comparison(
     return result
 
 
+@router.get("/weather", response_model=WeatherResponse, tags=["weather"])
+def get_weather(
+    mandi: str | None = Query(default=None, description="Mandi name from the mandis table."),
+    lat: float | None = Query(default=None, description="Latitude override."),
+    lon: float | None = Query(default=None, description="Longitude override."),
+    db: Session = Depends(get_db),
+) -> WeatherResponse:
+    """Return a 7-day Open-Meteo forecast for a mandi or explicit coordinates."""
+    selected_mandi = _optional_text(mandi)
+    latitude: float | None = lat
+    longitude: float | None = lon
+    coord_source: str | None = None
+    mandi_name: str | None = selected_mandi
+
+    if latitude is None or longitude is None:
+        if not selected_mandi:
+            raise HTTPException(
+                status_code=422,
+                detail="Provide mandi= or both lat= and lon=.",
+            )
+        row = db.scalars(select(Mandi).where(Mandi.name == selected_mandi).limit(1)).first()
+        if row is None or row.latitude is None or row.longitude is None:
+            raise HTTPException(
+                status_code=404,
+                detail="location unavailable for this mandi",
+            )
+        latitude = float(row.latitude)
+        longitude = float(row.longitude)
+        coord_source = _normalize_coord_source(row.coord_source)
+        mandi_name = row.name
+    elif selected_mandi:
+        row = db.scalars(select(Mandi).where(Mandi.name == selected_mandi).limit(1)).first()
+        if row is not None:
+            coord_source = _normalize_coord_source(row.coord_source)
+            mandi_name = row.name
+
+    try:
+        forecast = fetch_forecast(latitude, longitude)
+    except WeatherError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    warning = rain_warning_for(forecast)
+    return WeatherResponse(
+        mandi=mandi_name,
+        latitude=latitude,
+        longitude=longitude,
+        coord_source=coord_source,
+        days=[
+            WeatherDay(
+                date=dt.date.fromisoformat(day.date),
+                temp_max=day.temp_max,
+                temp_min=day.temp_min,
+                rain_probability=day.rain_probability,
+                rain_mm=day.rain_mm,
+            )
+            for day in forecast
+        ],
+        rain_warning=warning.active,
+        rain_warning_reason_en=warning.reason_en,
+        rain_warning_reason_hi=warning.reason_hi,
+    )
+
+
 def _required_text(value: str, label: str) -> str:
     text = value.strip()
     if not text:
@@ -117,3 +187,14 @@ def _optional_text(value: str | None) -> str | None:
         return None
     text = value.strip()
     return text or None
+
+
+def _normalize_coord_source(value: str | None) -> str | None:
+    if value is None:
+        return None
+    raw = value.strip().casefold()
+    if raw in {"exact", "market", "manual"}:
+        return "exact"
+    if raw in {"district_centre", "district_fallback", "district_center"}:
+        return "district_centre"
+    return value

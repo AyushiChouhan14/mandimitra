@@ -112,11 +112,14 @@ def compare_district(
     chosen.sort(key=lambda row: _modal_rank(row.modal_price, row.market))
 
     origin = (
-        _mandi_coordinates(db, origin_mandi, district=district) if origin_mandi else None
+        _mandi_location(db, origin_mandi, district=district) if origin_mandi else None
     )
     items: list[ComparisonItem] = []
     for row in chosen:
-        latitude, longitude = _mandi_coordinates(db, row.market, district=row.district)
+        location = _mandi_location(db, row.market, district=row.district)
+        latitude = location[0] if location else None
+        longitude = location[1] if location else None
+        coord_source = location[2] if location else None
         distance_km = None
         if origin is not None and latitude is not None and longitude is not None:
             distance_km = round(
@@ -135,6 +138,7 @@ def compare_district(
                 latitude=latitude,
                 longitude=longitude,
                 distance_km=distance_km,
+                coord_source=coord_source,
             )
         )
     return ComparisonResponse(
@@ -146,13 +150,13 @@ def compare_district(
     )
 
 
-def _mandi_coordinates(
+def _mandi_location(
     db: Session,
     name: str,
     *,
     district: str | None = None,
-) -> tuple[float | None, float | None]:
-    """Return lat/lon from the mandis table. Missing rows stay null — never invented."""
+) -> tuple[float, float, str | None] | None:
+    """Return lat/lon/source from mandis. Missing coords stay null — never invented."""
     query = select(Mandi).where(Mandi.name == name)
     if district:
         query = query.where(Mandi.district == district)
@@ -160,10 +164,21 @@ def _mandi_coordinates(
     if row is None and district:
         row = db.scalars(select(Mandi).where(Mandi.name == name).limit(1)).first()
     if row is None:
-        return (None, None)
+        return None
     if row.latitude is None or row.longitude is None:
-        return (None, None)
-    return (float(row.latitude), float(row.longitude))
+        return None
+    return (float(row.latitude), float(row.longitude), _normalize_coord_source(row.coord_source))
+
+
+def _normalize_coord_source(value: str | None) -> str | None:
+    if value is None:
+        return None
+    raw = value.strip().casefold()
+    if raw in {"exact", "market", "manual"}:
+        return "exact"
+    if raw in {"district_centre", "district_fallback", "district_center"}:
+        return "district_centre"
+    return value
 
 
 def _quote(row: Price) -> PriceQuote:

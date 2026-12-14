@@ -27,7 +27,7 @@ type PriceHistoryChartProps = {
 export function PriceHistoryChart({ data, emptyLabel }: PriceHistoryChartProps) {
   if (data.length === 0) {
     return (
-      <div className="flex h-56 items-center justify-center border border-dashed border-sand text-sm text-ink/70">
+      <div className="flex h-56 items-center justify-center border border-dashed border-sand text-base text-ink/70">
         {emptyLabel}
       </div>
     );

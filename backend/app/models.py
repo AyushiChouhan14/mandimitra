@@ -3,7 +3,7 @@
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import Date, DateTime, Float, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, Float, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -43,6 +43,9 @@ class Mandi(Base):
     district: Mapped[str] = mapped_column(String(255), nullable=False)
     latitude: Mapped[float | None] = mapped_column(Float)
     longitude: Mapped[float | None] = mapped_column(Float)
+    # exact | district_centre (legacy: market, manual, district_fallback).
+    coord_source: Mapped[str | None] = mapped_column(String(32))
+    coord_checked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
 class IngestRun(Base):

@@ -44,6 +44,7 @@ export type ComparisonItem = {
   latitude: number | null;
   longitude: number | null;
   distance_km: number | null;
+  coord_source?: string | null;
 };
 
 export type ComparisonResponse = {
@@ -64,9 +65,27 @@ export class ApiError extends Error {
   }
 }
 
+let warnedMissingApiBase = false;
+
 export function apiBaseUrl(): string {
   const raw = process.env.NEXT_PUBLIC_API_BASE_URL?.trim();
+  if (!raw && typeof console !== "undefined" && !warnedMissingApiBase) {
+    warnedMissingApiBase = true;
+    console.warn(
+      "NEXT_PUBLIC_API_BASE_URL is missing; falling back to http://127.0.0.1:8000. " +
+        "Set it in frontend/.env.local.",
+    );
+  }
   return (raw || "http://127.0.0.1:8000").replace(/\/$/, "");
+}
+
+export type HealthResponse = {
+  status: string;
+  sample_mode?: boolean;
+};
+
+export function fetchHealth() {
+  return getJson<HealthResponse>("/health");
 }
 
 async function getJson<T>(path: string, query?: Record<string, string>): Promise<T> {
@@ -76,23 +95,27 @@ async function getJson<T>(path: string, query?: Record<string, string>): Promise
       url.searchParams.set(key, value);
     }
   }
+  const href = url.toString();
 
   let response: Response;
   try {
-    response = await fetch(url.toString(), {
+    response = await fetch(href, {
       headers: { Accept: "application/json" },
       cache: "no-store",
     });
   } catch {
-    throw new ApiError("Could not reach the price API. Is the backend running?", 0);
+    throw new ApiError(
+      `Could not reach the price API at ${href}. Is the backend running?`,
+      0,
+    );
   }
 
   if (!response.ok) {
-    let detail = `Request failed (${response.status}).`;
+    let detail = `Request failed (${response.status}) for ${href}.`;
     try {
       const body = (await response.json()) as { detail?: string };
       if (typeof body.detail === "string" && body.detail.trim()) {
-        detail = body.detail.trim();
+        detail = `${body.detail.trim()} (${href})`;
       }
     } catch {
       // keep status message
@@ -132,6 +155,29 @@ export function fetchCompare(crop: string, district: string, originMandi?: strin
     query.origin_mandi = originMandi;
   }
   return getJson<ComparisonResponse>("/compare", query);
+}
+
+export type WeatherDay = {
+  date: string;
+  temp_max: number;
+  temp_min: number;
+  rain_probability: number;
+  rain_mm: number;
+};
+
+export type WeatherResponse = {
+  mandi: string | null;
+  latitude: number;
+  longitude: number;
+  coord_source: string | null;
+  days: WeatherDay[];
+  rain_warning: boolean;
+  rain_warning_reason_en: string;
+  rain_warning_reason_hi: string;
+};
+
+export function fetchWeather(mandi: string) {
+  return getJson<WeatherResponse>("/weather", { mandi });
 }
 
 /** Net rupees after transport and handling. Distance-null rows skip transport. */

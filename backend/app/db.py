@@ -6,13 +6,26 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-from app.config import get_settings
+from app.config import get_settings, sample_database_url
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 class Base(DeclarativeBase):
     pass
+
+
+def is_live_database_url(database_url: str) -> bool:
+    """True when the URL is hosted Postgres or any non-sample SQLite file."""
+    raw = database_url.strip()
+    if not raw:
+        return False
+    scheme = raw.split(":", 1)[0].lower()
+    if scheme.startswith("postgres"):
+        return True
+    if scheme.startswith("sqlite"):
+        return "sample.db" not in raw
+    return True
 
 
 def normalize_database_url(database_url: str) -> str:
@@ -50,7 +63,21 @@ def create_db_engine(database_url: str) -> Engine:
     )
 
 
-engine = create_db_engine(get_settings().resolved_database_url())
+def _boot_database_url() -> str:
+    settings = get_settings()
+    if settings.sample_mode:
+        configured = settings.database_url.strip()
+        if configured and is_live_database_url(configured):
+            raise RuntimeError(
+                "SAMPLE_MODE=true refuses a live DATABASE_URL. "
+                "Unset DATABASE_URL (or disable SAMPLE_MODE) so the API can use "
+                f"{sample_database_url()}."
+            )
+        return sample_database_url()
+    return settings.resolved_database_url()
+
+
+engine = create_db_engine(_boot_database_url())
 SessionLocal = sessionmaker(bind=engine, autoflush=False)
 
 

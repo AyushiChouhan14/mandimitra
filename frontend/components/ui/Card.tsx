@@ -15,7 +15,7 @@ export function Card({
   return (
     <Tag
       className={[
-        "border border-sand bg-cream text-ink",
+        "border border-sand bg-sand text-ink",
         padded ? "p-4 sm:p-5" : "",
         className,
       ].join(" ")}

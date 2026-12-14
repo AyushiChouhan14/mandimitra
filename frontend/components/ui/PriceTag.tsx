@@ -43,7 +43,7 @@ export function PriceTag({
       className={["flex flex-col gap-2 text-ink", className].join(" ")}
       {...props}
     >
-      <p className="text-sm font-body text-ink/80 sm:text-base">{label}</p>
+      <p className="text-base font-body text-ink/80">{label}</p>
       <p
         className={[
           "rate-number font-semibold leading-none",
@@ -51,14 +51,14 @@ export function PriceTag({
         ].join(" ")}
       >
         {value}
-        <span className="ml-2 text-sm font-body font-normal text-ink/70 sm:text-base">
+        <span className="ml-2 text-base font-body font-normal text-ink/70">
           {unit}
         </span>
       </p>
       {change ? (
         <p
           className={[
-            "rate-number text-sm font-medium",
+            "rate-number text-base font-medium",
             directionClass[direction],
           ].join(" ")}
           aria-label={`${direction} ${change}`}

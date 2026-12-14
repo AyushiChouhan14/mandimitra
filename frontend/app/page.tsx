@@ -1,16 +1,11 @@
 "use client";
 
-import {
-  startTransition,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useLanguage } from "@/components/LanguageProvider";
 import { MinMaxBar } from "@/components/MinMaxBar";
 import { PriceHistoryChart } from "@/components/PriceHistoryChart";
+import { WeatherStrip } from "@/components/WeatherStrip";
 import { Button, Card, PriceTag, Select, Skeleton } from "@/components/ui";
 import {
   ApiError,
@@ -65,41 +60,35 @@ export default function HomePage() {
           return;
         }
         if (cropResponse.crops.length === 0 || mandiResponse.mandis.length === 0) {
-          startTransition(() => {
-            setLists({ status: "empty" });
-            setCrop("");
-            setMandi("");
-          });
+          setLists({ status: "empty" });
+          setCrop("");
+          setMandi("");
           return;
         }
-        startTransition(() => {
-          setLists({
-            status: "ready",
-            crops: cropResponse.crops,
-            mandis: mandiResponse.mandis,
-          });
-          setCrop((current) =>
-            current && cropResponse.crops.includes(current)
-              ? current
-              : cropResponse.crops[0],
-          );
-          setMandi((current) => {
-            const names = mandiResponse.mandis.map((item) => item.mandi);
-            return current && names.includes(current) ? current : names[0];
-          });
+        setLists({
+          status: "ready",
+          crops: cropResponse.crops,
+          mandis: mandiResponse.mandis,
+        });
+        setCrop((current) =>
+          current && cropResponse.crops.includes(current)
+            ? current
+            : cropResponse.crops[0],
+        );
+        setMandi((current) => {
+          const names = mandiResponse.mandis.map((item) => item.mandi);
+          return current && names.includes(current) ? current : names[0];
         });
       } catch (error) {
         if (cancelled) {
           return;
         }
-        startTransition(() => {
-          setLists({
-            status: "error",
-            message:
-              error instanceof ApiError
-                ? error.message
-                : "Could not load crops and mandis.",
-          });
+        setLists({
+          status: "error",
+          message:
+            error instanceof ApiError
+              ? error.message
+              : "Could not load crops and mandis.",
         });
       }
     })();
@@ -125,28 +114,24 @@ export default function HomePage() {
         if (cancelled) {
           return;
         }
-        startTransition(() => {
-          setPrices({ status: "ready", latest, history });
-        });
+        setPrices({ status: "ready", latest, history });
       } catch (error) {
         if (cancelled) {
           return;
         }
-        startTransition(() => {
-          if (error instanceof ApiError && error.status === 404) {
-            setPrices({
-              status: "empty",
-              message: copy.emptyPrice,
-            });
-            return;
-          }
+        if (error instanceof ApiError && error.status === 404) {
           setPrices({
-            status: "error",
-            message:
-              error instanceof ApiError
-                ? error.message
-                : "Could not load prices for this selection.",
+            status: "empty",
+            message: copy.emptyPrice,
           });
+          return;
+        }
+        setPrices({
+          status: "error",
+          message:
+            error instanceof ApiError
+              ? error.message
+              : "Could not load prices for this selection.",
         });
       }
     })();
@@ -221,32 +206,20 @@ export default function HomePage() {
         <p className="text-base leading-relaxed text-ink/80">{copy.boardSubtitle}</p>
       </header>
 
-      {lists.status === "loading" ? (
-        <div className="grid gap-6 sm:grid-cols-2" aria-busy="true" aria-live="polite">
-          <Skeleton className="h-16 w-full" />
-          <Skeleton className="h-16 w-full" />
-          <p className="sr-only">{copy.loadingLists}</p>
-        </div>
-      ) : null}
-
-      {lists.status === "error" ? (
-        <StatusPanel
-          title={lists.message}
-          actionLabel={copy.retry}
-          onAction={retryLists}
-        />
-      ) : null}
-
-      {lists.status === "empty" ? <StatusPanel title={copy.emptyLists} /> : null}
-
-      {lists.status === "ready" ? (
-        <div className="grid gap-6 sm:grid-cols-2">
+      <section className="flex flex-col gap-4" aria-live="polite">
+        <div
+          className="grid gap-6 sm:grid-cols-2"
+          aria-busy={lists.status === "loading"}
+        >
           <Select
             label={copy.crop}
             name="crop"
             options={cropOptions}
             value={crop}
-            placeholder={copy.pickCrop}
+            placeholder={
+              lists.status === "loading" ? copy.loadingLists : copy.pickCrop
+            }
+            disabled={lists.status !== "ready"}
             onChange={(event) => onCropChange(event.target.value)}
           />
           <Select
@@ -254,19 +227,34 @@ export default function HomePage() {
             name="mandi"
             options={mandiOptions}
             value={mandi}
-            placeholder={copy.pickMandi}
+            placeholder={
+              lists.status === "loading" ? copy.loadingLists : copy.pickMandi
+            }
+            disabled={lists.status !== "ready"}
             onChange={(event) => onMandiChange(event.target.value)}
           />
         </div>
-      ) : null}
 
-      {!crop || !mandi
-        ? lists.status === "ready"
-          ? (
-              <p className="text-sm text-ink/70">{copy.selectPrompt}</p>
-            )
-          : null
-        : null}
+        {lists.status === "loading" ? (
+          <p className="text-base text-ink/70">{copy.loadingLists}</p>
+        ) : null}
+
+        {lists.status === "error" ? (
+          <StatusPanel
+            title={lists.message}
+            actionLabel={copy.retry}
+            onAction={retryLists}
+          />
+        ) : null}
+
+        {lists.status === "empty" ? (
+          <StatusPanel title={copy.emptyLists} />
+        ) : null}
+
+        {lists.status === "ready" && (!crop || !mandi) ? (
+          <p className="text-base text-ink/70">{copy.selectPrompt}</p>
+        ) : null}
+      </section>
 
       {showPriceLoading ? <HomeSkeleton label={copy.loadingPrices} /> : null}
 
@@ -291,7 +279,7 @@ export default function HomePage() {
               direction={change?.direction ?? "flat"}
             />
             <MinMaxBar min={min} max={max} modal={modal} label={copy.rangeLabel} />
-            <p className="text-sm text-ink/70">
+            <p className="text-base text-ink/70">
               {copy.dataAsOf}{" "}
               <time dateTime={prices.latest.date} className="rate-number text-ink">
                 {prices.latest.date}
@@ -309,7 +297,7 @@ export default function HomePage() {
               }))}
               emptyLabel={copy.chartEmpty}
             />
-            <p className="text-sm text-ink/70">
+            <p className="text-base text-ink/70">
               {copy.dataAsOf}{" "}
               <time
                 dateTime={prices.history.data_date}
@@ -319,6 +307,8 @@ export default function HomePage() {
               </time>
             </p>
           </Card>
+
+          <WeatherStrip key={prices.latest.mandi} mandi={prices.latest.mandi} />
         </section>
       ) : null}
     </div>

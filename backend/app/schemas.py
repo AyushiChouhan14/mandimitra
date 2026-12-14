@@ -62,6 +62,7 @@ class ComparisonItem(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     distance_km: float | None = None
+    coord_source: str | None = None
 
 
 class ComparisonResponse(BaseModel):
@@ -70,3 +71,22 @@ class ComparisonResponse(BaseModel):
     data_date: dt.date
     origin_mandi: str | None = None
     mandis: list[ComparisonItem]
+
+
+class WeatherDay(BaseModel):
+    date: dt.date
+    temp_max: float
+    temp_min: float
+    rain_probability: int
+    rain_mm: float
+
+
+class WeatherResponse(BaseModel):
+    mandi: str | None = None
+    latitude: float
+    longitude: float
+    coord_source: str | None = None
+    days: list[WeatherDay]
+    rain_warning: bool
+    rain_warning_reason_en: str = ""
+    rain_warning_reason_hi: str = ""

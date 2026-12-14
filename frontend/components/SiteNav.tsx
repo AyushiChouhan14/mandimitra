@@ -53,7 +53,7 @@ export function SiteNav() {
                 key={link.href}
                 href={link.href}
                 className={[
-                  "border px-3 py-1.5 text-sm font-body no-underline sm:text-base",
+                  "border px-3 py-1.5 text-base font-body no-underline",
                   active
                     ? "border-ink bg-sand text-ink"
                     : "border-transparent text-ink hover:border-sand",

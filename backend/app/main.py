@@ -12,12 +12,14 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.db import get_db, init_db
 from app.routes.market import router as market_router
 
 
 class HealthResponse(BaseModel):
     status: str
+    sample_mode: bool = False
 
 
 def _cors_origins() -> list[str]:
@@ -54,4 +56,4 @@ def health(db: Session = Depends(get_db)) -> HealthResponse:
         db.execute(text("SELECT 1"))
     except SQLAlchemyError as exc:
         raise HTTPException(status_code=503, detail="database unavailable") from exc
-    return HealthResponse(status="ok")
+    return HealthResponse(status="ok", sample_mode=get_settings().sample_mode)

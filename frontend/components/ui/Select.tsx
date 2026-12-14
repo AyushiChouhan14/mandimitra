@@ -8,31 +8,39 @@ export type SelectProps = SelectHTMLAttributes<HTMLSelectElement> & {
 
 export const Select = forwardRef<HTMLSelectElement, SelectProps>(
   function Select(
-    { id, label, options, placeholder, className = "", ...props },
+    { id, label, options, placeholder, className = "", disabled, ...props },
     ref,
   ) {
     const selectId = id ?? props.name ?? label.toLowerCase().replace(/\s+/g, "-");
 
     return (
       <label className="flex w-full flex-col gap-2 font-body text-ink">
-        <span className="text-sm font-medium">{label}</span>
+        <span className="text-base font-medium text-ink">{label}</span>
         <select
           ref={ref}
           id={selectId}
+          disabled={disabled}
           className={[
-            "w-full appearance-none border border-sand bg-cream px-3 py-2.5 text-base text-ink",
-            "hover:border-ink focus:border-green disabled:cursor-not-allowed disabled:opacity-60",
+            "box-border min-h-12 w-full appearance-none border border-sand bg-cream",
+            "px-3 py-2.5 text-base leading-normal text-ink",
+            "hover:border-ink focus:border-green",
+            "disabled:cursor-not-allowed disabled:opacity-70",
             className,
           ].join(" ")}
+          style={{ color: "#1F2A1F", backgroundColor: "#FAF6EE", borderColor: "#F1E9D6" }}
           {...props}
         >
           {placeholder ? (
-            <option value="" disabled>
+            <option value="" disabled style={{ color: "#1F2A1F", backgroundColor: "#FAF6EE" }}>
               {placeholder}
             </option>
           ) : null}
           {options.map((option) => (
-            <option key={option.value} value={option.value}>
+            <option
+              key={option.value}
+              value={option.value}
+              style={{ color: "#1F2A1F", backgroundColor: "#FAF6EE" }}
+            >
               {option.label}
             </option>
           ))}
