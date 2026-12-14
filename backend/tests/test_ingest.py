@@ -38,7 +38,7 @@ _SUMMARY_KEYS = {
     "updated",
 }
 
-_WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "daily-ingestion.yml"
+_WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "daily-ingest.yml"
 
 
 def _price(**overrides: object) -> NormalizedPrice:
@@ -662,9 +662,10 @@ def test_workflow_is_scheduled_and_uses_repository_secrets() -> None:
     text = _WORKFLOW.read_text()
     assert 'cron: "30 13 * * *"' in text
     assert "workflow_dispatch" in text
-    assert 'python-version: "3.12"' in text
+    assert 'python-version: "3.11"' in text
+    assert "cache: pip" in text
     assert "backend/requirements.txt" in text
-    assert "python scripts/ingest.py" in text
+    assert "python backend/scripts/ingest.py" in text
     assert "secrets.DATA_GOV_API_KEY" in text
     assert "secrets.AGMARKNET_RESOURCE_ID" in text
     assert "secrets.DATABASE_URL" in text

@@ -77,7 +77,7 @@ Put that value in `.env` as `DATABASE_URL` for local runs against the hosted dat
 
 ## GitHub Actions
 
-The workflow `.github/workflows/daily-ingestion.yml` runs every day at 13:30 UTC, which is 7:00 PM IST. GitHub can start a scheduled run later than that time. It also supports a manual run.
+The workflow `.github/workflows/daily-ingest.yml` runs every day at 13:30 UTC, which is 7:00 PM IST. GitHub can start a scheduled run later than that time. It also supports a manual run.
 
 Create repository secrets from the GitHub repository page: Settings → Secrets and variables → Actions → New repository secret. Add these three secrets:
 
@@ -89,4 +89,4 @@ Create repository secrets from the GitHub repository page: Settings → Secrets 
 
 Manual run: Actions → Daily AGMARKNET ingestion → Run workflow.
 
-The job installs `backend/requirements.txt` with Python 3.12 and runs `python scripts/ingest.py`. The process exits 0 when the JSON status is `"ok"` or `"ok_unverified"`. `"partial"` and `"error"` exit 1. A reported API total of 0 is ignored. Rows from earlier pages stay stored. The script does not copy an existing SQLite file into PostgreSQL.
+The job installs `backend/requirements.txt` with Python 3.11 and runs `python backend/scripts/ingest.py` from the repository root. A non-zero exit fails the job. The process exits 0 when the JSON status is `"ok"` or `"ok_unverified"`. `"partial"` and `"error"` exit 1. A reported API total of 0 is ignored. Rows from earlier pages stay stored. The script does not copy an existing SQLite file into PostgreSQL.
