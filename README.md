@@ -85,18 +85,73 @@ DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/DBNAME?sslmode=require
 
 Put that value in `.env` as `DATABASE_URL` for local runs against the hosted database. Do not commit `.env`.
 
-## GitHub Actions
+## Automation
 
-The workflow `.github/workflows/daily-ingest.yml` runs every day at 13:30 UTC, which is 7:00 PM IST. GitHub can start a scheduled run later than that time. It also supports a manual run.
+GitHub-hosted runners are often in the US and may not reach `data.gov.in` (`ConnectError`). Prefer a daily ingest on your Mac when that Mac can reach the API. Keep the same hosted Postgres `DATABASE_URL` in `.env` so rows accumulate in one database. Keys stay in `.env`; do not put secrets in shell scripts or launchd plists.
 
-Create repository secrets from the GitHub repository page: Settings → Secrets and variables → Actions → New repository secret. Add these three secrets:
+### Daily ingest on macOS (launchd)
+
+1. Confirm a manual ingest works once:
+
+```bash
+cd ~/Desktop/mandimitra
+source backend/.venv/bin/activate
+python backend/scripts/ingest.py --max-pages 1
+```
+
+2. Make the wrapper executable:
+
+```bash
+chmod +x ~/Desktop/mandimitra/scripts/run_daily_ingest.sh
+```
+
+`scripts/run_daily_ingest.sh` activates `backend/.venv`, runs `backend/scripts/ingest.py`, and appends timestamped output to `logs/ingest.log`. The `logs/` folder is gitignored.
+
+3. Copy the plist template and edit the three absolute paths (`WorkingDirectory`, the script path under `ProgramArguments`, and the two log paths). Replace `YOUR_USERNAME` with your macOS username (for this machine that is often `ayush`):
+
+```bash
+cp ~/Desktop/mandimitra/scripts/com.mandimitra.ingest.plist ~/Library/LaunchAgents/com.mandimitra.ingest.plist
+open -e ~/Library/LaunchAgents/com.mandimitra.ingest.plist
+```
+
+The template runs at **19:00 local time** every day (`StartCalendarInterval` hour 19, minute 0).
+
+4. Load the job, then start it once to test without waiting until 7 PM:
+
+```bash
+launchctl load ~/Library/LaunchAgents/com.mandimitra.ingest.plist
+launchctl start com.mandimitra.ingest
+```
+
+5. Check the log:
+
+```bash
+tail -n 80 ~/Desktop/mandimitra/logs/ingest.log
+```
+
+You should see a timestamp line, progress lines, and a JSON summary.
+
+6. To uninstall:
+
+```bash
+launchctl unload ~/Library/LaunchAgents/com.mandimitra.ingest.plist
+rm ~/Library/LaunchAgents/com.mandimitra.ingest.plist
+```
+
+If the Mac is **asleep** at 7 PM, launchd usually runs the job when it **wakes**. If the Mac is **fully powered off** at 7 PM, that day’s run is **missed** (launchd does not backfill missed calendar times after a cold boot in this setup).
+
+### GitHub Actions
+
+The workflow `.github/workflows/daily-ingest.yml` is optional backup. It runs every day at 13:30 UTC (7:00 PM IST) and supports a manual run. Use it only if the runner can reach `data.gov.in`.
+
+Create repository secrets: Settings → Secrets and variables → Actions → New repository secret:
 
 - `DATA_GOV_API_KEY`
 - `AGMARKNET_RESOURCE_ID`
 - `DATABASE_URL`
 
-`DATABASE_URL` must be the hosted PostgreSQL URL, the same one the API uses. The workflow reads only those repository secrets. It does not contain credential values.
+`DATABASE_URL` must be the hosted PostgreSQL URL. The workflow reads only those secrets and does not contain credential values.
 
 Manual run: Actions → Daily AGMARKNET ingestion → Run workflow.
 
-The job installs `backend/requirements.txt` with Python 3.11 and runs `python backend/scripts/ingest.py` from the repository root. Job and step timeouts are 60 minutes. A non-zero exit fails the job. The process exits 0 when the JSON status is `"ok"`, `"ok_unverified"`, or `"partial"`. Only `"error"` exits 1. A reported API total of 0 is ignored. Rows from earlier pages stay stored. The script does not copy an existing SQLite file into PostgreSQL.
+The job installs `backend/requirements.txt` with Python 3.11 and runs `python backend/scripts/ingest.py` from the repository root. Job and step timeouts are 60 minutes. Exit 0 for `"ok"`, `"ok_unverified"`, or `"partial"`; `"error"` exits 1.
