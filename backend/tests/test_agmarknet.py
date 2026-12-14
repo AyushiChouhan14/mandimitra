@@ -127,9 +127,36 @@ def test_http_error_status_codes(status_code: int) -> None:
     assert f"HTTP {status_code}" in str(caught.value)
     assert _API_KEY not in str(caught.value)
     assert "api-key" not in str(caught.value)
+    assert caught.value.detail is not None
+    assert f"exception_type=HTTPStatusError" in caught.value.detail
+    assert f"http_status={status_code}" in caught.value.detail
+    assert "body=<html>bad gateway</html>" in caught.value.detail
     rendered = "".join(traceback.format_exception(caught.value))
     assert _API_KEY not in rendered
     assert "api-key" not in rendered
+
+
+def test_http_error_redacts_api_key_in_body_and_urls() -> None:
+    body = (
+        "denied api-key=leaked-secret "
+        f"see https://api.data.gov.in/resource/x?api-key={_API_KEY}&format=json"
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, text=body)
+
+    with _client(handler) as client:
+        with pytest.raises(AgmarknetError) as caught:
+            client.fetch_page()
+
+    detail = caught.value.detail or ""
+    assert "exception_type=HTTPStatusError" in detail
+    assert "http_status=502" in detail
+    assert "api-key=[redacted]" in detail
+    assert "leaked-secret" not in detail
+    assert _API_KEY not in detail
+    assert "?[redacted]" in detail
+    assert f"api-key={_API_KEY}" not in detail
 
 
 def test_invalid_api_response() -> None:
@@ -153,11 +180,25 @@ def test_timeout_does_not_expose_the_api_key() -> None:
         except AgmarknetError as exc:
             rendered = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
             assert str(exc) == "AGMARKNET request timed out"
+            assert exc.detail == "exception_type=ReadTimeout"
             assert exc.__suppress_context__
             assert _API_KEY not in rendered
             assert "api-key" not in rendered
             return
     raise AssertionError("timeout was not reported")
+
+
+def test_request_failure_includes_exception_type() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    with _client(handler) as client:
+        with pytest.raises(AgmarknetError) as caught:
+            client.fetch_page()
+
+    assert str(caught.value) == "AGMARKNET request failed"
+    assert caught.value.detail == "exception_type=ConnectError"
+    assert _API_KEY not in (caught.value.detail or "")
 
 
 def test_duplicate_records_are_updated(session: Session) -> None:

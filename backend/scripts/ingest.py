@@ -37,6 +37,8 @@ from app.services.agmarknet import (
     AgmarknetClient,
     AgmarknetError,
     AgmarknetPage,
+    format_request_error,
+    redact_sensitive,
     store_records,
 )
 
@@ -105,7 +107,7 @@ def run_ingestion(
             summary["retries"] = int(summary["retries"]) + _attempts_used(exc)
             return _record_run(
                 session_factory,
-                _fail(summary, str(exc), exc.status_code),
+                _fail(summary, str(exc), exc.status_code, last_error=_error_detail(exc)),
                 empty_outcome=empty_outcome,
             )
         summary["retries"] = int(summary["retries"]) + retries
@@ -318,12 +320,18 @@ def _fetch_with_retry(
         try:
             return client.fetch_page(limit=limit, offset=offset), attempt - 1
         except AgmarknetError as exc:
+            detail = _error_detail(exc)
+            _log_line(f"warning: AGMARKNET attempt {attempt} failed: {detail}")
             if attempt == max_attempts or not _retryable(exc):
                 exc._attempts = attempt - 1  # noqa: SLF001
+                exc.detail = detail
                 raise
             sleep(delay)
             delay = min(delay * 2, 30.0)
-    raise AgmarknetError("AGMARKNET request failed")
+    raise AgmarknetError(
+        "AGMARKNET request failed",
+        detail=format_request_error(exception_type="AgmarknetError"),
+    )
 
 
 def _retryable(exc: AgmarknetError) -> bool:
@@ -335,6 +343,17 @@ def _attempts_used(exc: AgmarknetError) -> int:
     if isinstance(attempts, int):
         return attempts
     return 0
+
+
+def _error_detail(exc: AgmarknetError) -> str:
+    """Secret-safe diagnostic for attempt logs and the JSON ``last_error`` field."""
+    detail = getattr(exc, "detail", None)
+    if isinstance(detail, str) and detail.strip():
+        return redact_sensitive(detail)
+    return format_request_error(
+        exception_type=type(exc).__name__,
+        status_code=exc.status_code,
+    )
 
 
 def _mark_unknown_total(summary: dict[str, object], session_factory: sessionmaker[Session]) -> None:
@@ -447,12 +466,20 @@ def _summary_date(value: object) -> dt.date | None:
     return None
 
 
-def _fail(summary: dict[str, object], message: str, status_code: int | None) -> dict[str, object]:
+def _fail(
+    summary: dict[str, object],
+    message: str,
+    status_code: int | None,
+    *,
+    last_error: str | None = None,
+) -> dict[str, object]:
     summary["status"] = "error"
     summary["complete"] = False
     summary["message"] = message
     if status_code is not None:
         summary["http_status"] = status_code
+    if last_error:
+        summary["last_error"] = redact_sensitive(last_error)
     return summary
 
 

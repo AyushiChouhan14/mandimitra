@@ -294,11 +294,26 @@ def test_unknown_total_below_recent_days_is_partial(session: Session) -> None:
     assert recorded.message == summary["message"]
 
 
-def test_retry_after_502_then_store(session: Session) -> None:
+def test_retry_after_502_then_store(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     delays: list[float] = []
+    printed: list[str] = []
+
+    def capture_print(*args: object, **_kwargs: object) -> None:
+        printed.append(str(args[0]) if args else "")
+
+    monkeypatch.setattr("builtins.print", capture_print)
     client = StubClient(
         pages=[_page([_price()], total=1, offset=0)],
-        errors=[AgmarknetError("AGMARKNET is unavailable (HTTP 502)", status_code=502)],
+        errors=[
+            AgmarknetError(
+                "AGMARKNET is unavailable (HTTP 502)",
+                status_code=502,
+                detail="exception_type=HTTPStatusError; http_status=502; body=<html>bad</html>",
+            )
+        ],
     )
     summary = run_ingestion(
         client=client,
@@ -310,16 +325,36 @@ def test_retry_after_502_then_store(session: Session) -> None:
 
     assert summary["status"] == "ok"
     assert summary["retries"] == 1
+    assert "last_error" not in summary
     assert delays == [2.0]
     assert summary["inserted"] == 1
     assert len(client.calls) == 2
+    assert any(
+        line.startswith("warning: AGMARKNET attempt 1 failed:") and "http_status=502" in line
+        for line in printed
+    )
 
 
-def test_timeout_retries_use_five_attempts_and_exponential_backoff(session: Session) -> None:
+def test_timeout_retries_use_five_attempts_and_exponential_backoff(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     delays: list[float] = []
+    printed: list[str] = []
+
+    def capture_print(*args: object, **_kwargs: object) -> None:
+        printed.append(str(args[0]) if args else "")
+
+    monkeypatch.setattr("builtins.print", capture_print)
     client = StubClient(
         pages=[],
-        errors=[AgmarknetError("AGMARKNET request timed out") for _ in range(MAX_ATTEMPTS)],
+        errors=[
+            AgmarknetError(
+                "AGMARKNET request timed out",
+                detail="exception_type=ReadTimeout",
+            )
+            for _ in range(MAX_ATTEMPTS)
+        ],
     )
     summary = run_ingestion(
         client=client,
@@ -330,12 +365,16 @@ def test_timeout_retries_use_five_attempts_and_exponential_backoff(session: Sess
     assert summary["status"] == "error"
     assert summary["complete"] is False
     assert summary["message"] == "AGMARKNET request timed out"
+    assert summary["last_error"] == "exception_type=ReadTimeout"
     assert summary["pages"] == 0
     assert summary["received"] == 0
     assert summary["retries"] == MAX_ATTEMPTS - 1
     assert len(client.calls) == MAX_ATTEMPTS
     assert delays == [2.0, 4.0, 8.0, 16.0]
     assert "api-key" not in json.dumps(summary)
+    assert len([line for line in printed if "AGMARKNET attempt" in line and "failed" in line]) == (
+        MAX_ATTEMPTS
+    )
 
 
 def test_default_page_size_is_one_thousand(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -348,7 +387,13 @@ def test_default_page_size_is_one_thousand(monkeypatch: pytest.MonkeyPatch) -> N
 def test_unauthorized_response_is_not_retried(session: Session) -> None:
     client = StubClient(
         pages=[],
-        errors=[AgmarknetError("AGMARKNET rejected the API key (HTTP 401)", status_code=401)],
+        errors=[
+            AgmarknetError(
+                "AGMARKNET rejected the API key (HTTP 401)",
+                status_code=401,
+                detail="exception_type=HTTPStatusError; http_status=401; body=unauthorized",
+            )
+        ],
     )
     summary = run_ingestion(
         client=client,
@@ -358,6 +403,9 @@ def test_unauthorized_response_is_not_retried(session: Session) -> None:
 
     assert summary["status"] == "error"
     assert summary["http_status"] == 401
+    assert summary["last_error"] == (
+        "exception_type=HTTPStatusError; http_status=401; body=unauthorized"
+    )
     assert summary["inserted"] == 0
     assert summary["retries"] == 0
     assert len(client.calls) == 1

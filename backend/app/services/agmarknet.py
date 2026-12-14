@@ -69,14 +69,59 @@ _KEY_BREAKS = re.compile(r"[^a-z0-9]+")
 _RESOURCE_ID = re.compile(r"[A-Za-z0-9_-]+")
 _PRICE_QUANTUM = Decimal("0.01")
 _ARRIVAL_QUANTUM = Decimal("0.001")
+_API_KEY_QUERY = re.compile(r"(?i)([?&]api-key=)([^&\s]*)")
+_API_KEY_JSON = re.compile(r'(?i)("api-key"\s*:\s*")([^"]*)(")')
+_HTTP_URL = re.compile(r"https?://[^\s\"'<>]+")
+
+
+def redact_sensitive(text: str, *, api_key: str = "") -> str:
+    """Remove secrets from diagnostic text. Never leave an API key or query string intact."""
+
+    def _scrub_url(match: re.Match[str]) -> str:
+        url = match.group(0)
+        if "?" not in url:
+            return url
+        return f"{url.split('?', 1)[0]}?[redacted]"
+
+    cleaned = _HTTP_URL.sub(_scrub_url, text)
+    cleaned = _API_KEY_QUERY.sub(r"\1[redacted]", cleaned)
+    cleaned = _API_KEY_JSON.sub(r"\1[redacted]\3", cleaned)
+    cleaned = re.sub(r"(?i)(^|[?\s&])api-key=([^\s&]*)", r"\1api-key=[redacted]", cleaned)
+    if api_key and len(api_key) >= 4 and api_key in cleaned:
+        cleaned = cleaned.replace(api_key, "[redacted]")
+    return cleaned
+
+
+def format_request_error(
+    *,
+    exception_type: str,
+    status_code: int | None = None,
+    body: str | None = None,
+    api_key: str = "",
+) -> str:
+    """Build a short, secret-safe diagnostic for logs and ``last_error``."""
+    parts = [f"exception_type={exception_type}"]
+    if status_code is not None:
+        parts.append(f"http_status={status_code}")
+    if body is not None:
+        snippet = redact_sensitive(body[:200], api_key=api_key)
+        parts.append(f"body={snippet}")
+    return "; ".join(parts)
 
 
 class AgmarknetError(Exception):
     """A failed AGMARKNET call or an unusable response. The message never includes the API key."""
 
-    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        detail: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.detail = detail
 
 
 class _Rejected(Exception):
@@ -198,17 +243,38 @@ class AgmarknetClient:
         )
         try:
             response = self._http.get(self._url, params=params)
-        except httpx.TimeoutException:
-            raise AgmarknetError("AGMARKNET request timed out") from None
-        except httpx.RequestError:
-            raise AgmarknetError("AGMARKNET request failed") from None
+        except httpx.TimeoutException as exc:
+            raise AgmarknetError(
+                "AGMARKNET request timed out",
+                detail=format_request_error(
+                    exception_type=type(exc).__name__,
+                    api_key=self._api_key,
+                ),
+            ) from None
+        except httpx.RequestError as exc:
+            raise AgmarknetError(
+                "AGMARKNET request failed",
+                detail=format_request_error(
+                    exception_type=type(exc).__name__,
+                    api_key=self._api_key,
+                ),
+            ) from None
 
         if response.status_code != 200:
-            raise self._status_error(response.status_code) from None
+            raise self._status_error(response) from None
         try:
             payload = response.json()
-        except ValueError:
-            raise AgmarknetError("AGMARKNET returned a response that is not valid JSON") from None
+        except ValueError as exc:
+            raise AgmarknetError(
+                "AGMARKNET returned a response that is not valid JSON",
+                status_code=response.status_code,
+                detail=format_request_error(
+                    exception_type=type(exc).__name__,
+                    status_code=response.status_code,
+                    body=response.text,
+                    api_key=self._api_key,
+                ),
+            ) from None
         return _parse_page(payload, limit=limit, offset=offset)
 
     def _query_params(
@@ -248,17 +314,26 @@ class AgmarknetClient:
             params[f"filters[{names['date']}]"] = on_date.strftime("%d/%m/%Y")
         return params
 
-    def _status_error(self, status_code: int) -> AgmarknetError:
+    def _status_error(self, response: httpx.Response) -> AgmarknetError:
+        status_code = response.status_code
         message = _STATUS_MESSAGES.get(
             status_code,
             f"AGMARKNET request failed (HTTP {status_code})",
         )
-        return AgmarknetError(self._redact(message), status_code=status_code)
+        detail = format_request_error(
+            exception_type="HTTPStatusError",
+            status_code=status_code,
+            body=response.text,
+            api_key=self._api_key,
+        )
+        return AgmarknetError(
+            self._redact(message),
+            status_code=status_code,
+            detail=self._redact(detail),
+        )
 
     def _redact(self, message: str) -> str:
-        if len(self._api_key) >= 8 and self._api_key in message:
-            return message.replace(self._api_key, "[redacted]")
-        return message
+        return redact_sensitive(message, api_key=self._api_key)
 
 
 def normalize_record(raw: object) -> NormalizedPrice | None:
@@ -575,6 +650,8 @@ def main() -> int:
         payload: dict[str, object] = {"message": str(exc), "status": "error"}
         if exc.status_code is not None:
             payload["http_status"] = exc.status_code
+        if exc.detail:
+            payload["last_error"] = exc.detail
         print(json.dumps(payload, indent=2, sort_keys=True))
         return 1
     print(json.dumps(_probe_payload(page), indent=2, sort_keys=True))
