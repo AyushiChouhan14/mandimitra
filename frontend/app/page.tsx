@@ -1,74 +1,366 @@
 "use client";
 
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
+
 import { useLanguage } from "@/components/LanguageProvider";
-import { Badge, Card, PriceTag, Select } from "@/components/ui";
+import { MinMaxBar } from "@/components/MinMaxBar";
+import { PriceHistoryChart } from "@/components/PriceHistoryChart";
+import { Button, Card, PriceTag, Select, Skeleton } from "@/components/ui";
+import {
+  ApiError,
+  changeVsDaysAgo,
+  dailyModalSeries,
+  fetchCrops,
+  fetchLatestPrice,
+  fetchMandis,
+  fetchPriceHistory,
+  formatRupees,
+  toNumber,
+  type HistoryResponse,
+  type MandiItem,
+  type PriceQuote,
+} from "@/lib/api";
 
-const sampleCrops = [
-  { value: "soyabean", label: "Soyabean / सोयाबीन" },
-  { value: "wheat", label: "Wheat / गेहूँ" },
-  { value: "onion", label: "Onion / प्याज" },
-];
+type ListState =
+  | { status: "loading" }
+  | { status: "error"; message: string }
+  | { status: "empty" }
+  | { status: "ready"; crops: string[]; mandis: MandiItem[] };
 
-const sampleMandis = [
-  { value: "indore", label: "Indore / इंदौर" },
-  { value: "ujjain", label: "Ujjain / उज्जैन" },
-  { value: "dewas", label: "Dewas / देवास" },
-];
+type PriceState =
+  | { status: "loading" }
+  | { status: "error"; message: string }
+  | { status: "empty"; message: string }
+  | {
+      status: "ready";
+      latest: PriceQuote;
+      history: HistoryResponse;
+    };
 
 export default function HomePage() {
   const { copy } = useLanguage();
+  const [lists, setLists] = useState<ListState>({ status: "loading" });
+  const [crop, setCrop] = useState("");
+  const [mandi, setMandi] = useState("");
+  const [prices, setPrices] = useState<PriceState | null>(null);
+  const [listNonce, setListNonce] = useState(0);
+  const [priceNonce, setPriceNonce] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const [cropResponse, mandiResponse] = await Promise.all([
+          fetchCrops(),
+          fetchMandis(),
+        ]);
+        if (cancelled) {
+          return;
+        }
+        if (cropResponse.crops.length === 0 || mandiResponse.mandis.length === 0) {
+          startTransition(() => {
+            setLists({ status: "empty" });
+            setCrop("");
+            setMandi("");
+          });
+          return;
+        }
+        startTransition(() => {
+          setLists({
+            status: "ready",
+            crops: cropResponse.crops,
+            mandis: mandiResponse.mandis,
+          });
+          setCrop((current) =>
+            current && cropResponse.crops.includes(current)
+              ? current
+              : cropResponse.crops[0],
+          );
+          setMandi((current) => {
+            const names = mandiResponse.mandis.map((item) => item.mandi);
+            return current && names.includes(current) ? current : names[0];
+          });
+        });
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        startTransition(() => {
+          setLists({
+            status: "error",
+            message:
+              error instanceof ApiError
+                ? error.message
+                : "Could not load crops and mandis.",
+          });
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [listNonce]);
+
+  useEffect(() => {
+    if (!crop || !mandi) {
+      return;
+    }
+
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const [latest, history] = await Promise.all([
+          fetchLatestPrice(crop, mandi),
+          fetchPriceHistory(crop, mandi, 30),
+        ]);
+        if (cancelled) {
+          return;
+        }
+        startTransition(() => {
+          setPrices({ status: "ready", latest, history });
+        });
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        startTransition(() => {
+          if (error instanceof ApiError && error.status === 404) {
+            setPrices({
+              status: "empty",
+              message: copy.emptyPrice,
+            });
+            return;
+          }
+          setPrices({
+            status: "error",
+            message:
+              error instanceof ApiError
+                ? error.message
+                : "Could not load prices for this selection.",
+          });
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [crop, mandi, priceNonce, copy.emptyPrice]);
+
+  const onCropChange = useCallback((value: string) => {
+    setCrop(value);
+    setPrices({ status: "loading" });
+  }, []);
+
+  const onMandiChange = useCallback((value: string) => {
+    setMandi(value);
+    setPrices({ status: "loading" });
+  }, []);
+
+  const retryLists = useCallback(() => {
+    setLists({ status: "loading" });
+    setListNonce((value) => value + 1);
+  }, []);
+
+  const retryPrices = useCallback(() => {
+    setPrices({ status: "loading" });
+    setPriceNonce((value) => value + 1);
+  }, []);
+
+  const series = useMemo(() => {
+    if (!prices || prices.status !== "ready") {
+      return [];
+    }
+    return dailyModalSeries(prices.history.prices);
+  }, [prices]);
+
+  const change = useMemo(() => changeVsDaysAgo(series, 7), [series]);
+
+  const showPriceLoading =
+    Boolean(crop && mandi) && (prices === null || prices.status === "loading");
+
+  const modal =
+    prices?.status === "ready" ? toNumber(prices.latest.modal_price) : null;
+  const min =
+    prices?.status === "ready" ? toNumber(prices.latest.min_price) : null;
+  const max =
+    prices?.status === "ready" ? toNumber(prices.latest.max_price) : null;
+
+  const changeText =
+    change === null
+      ? copy.changeUnavailable
+      : change.amount === 0
+        ? copy.unchanged
+        : `${change.amount > 0 ? "+" : "−"}${formatRupees(Math.abs(change.amount))} ${copy.changeVs7d}`;
+
+  const cropOptions =
+    lists.status === "ready"
+      ? lists.crops.map((name) => ({ value: name, label: name }))
+      : [];
+  const mandiOptions =
+    lists.status === "ready"
+      ? lists.mandis.map((item) => ({
+          value: item.mandi,
+          label: `${item.mandi} · ${item.district}`,
+        }))
+      : [];
 
   return (
-    <div className="flex flex-col gap-6">
-      <header className="flex flex-col gap-2 border-b border-sand pb-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-3xl sm:text-4xl">{copy.boardTitle}</h1>
-          <Badge tone="turmeric">Sample</Badge>
-        </div>
-        <p className="max-w-2xl text-base text-ink/80">{copy.boardSubtitle}</p>
-        <p className="text-sm text-ink/70">{copy.sampleNote}</p>
+    <div className="flex flex-col gap-10">
+      <header className="flex max-w-2xl flex-col gap-3">
+        <h1 className="text-3xl sm:text-4xl">{copy.boardTitle}</h1>
+        <p className="text-base leading-relaxed text-ink/80">{copy.boardSubtitle}</p>
       </header>
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Select label={copy.crop} name="crop" options={sampleCrops} defaultValue="soyabean" />
-        <Select label={copy.mandi} name="mandi" options={sampleMandis} defaultValue="indore" />
-      </div>
+      {lists.status === "loading" ? (
+        <div className="grid gap-6 sm:grid-cols-2" aria-busy="true" aria-live="polite">
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-16 w-full" />
+          <p className="sr-only">{copy.loadingLists}</p>
+        </div>
+      ) : null}
 
-      <section
-        aria-label={copy.boardTitle}
-        className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
-      >
-        <Card>
-          <PriceTag
-            label="Modal"
-            value="4,420"
-            change="+80 from yesterday"
-            direction="up"
-          />
-          <p className="mt-3 text-xs text-ink/60">
-            {copy.lastUpdated}: 2026-12-14 · Indore
-          </p>
-        </Card>
-        <Card>
-          <PriceTag
-            label="Min"
-            value="4,150"
-            change="−40 from yesterday"
-            direction="down"
-          />
-        </Card>
-        <Card className="sm:col-span-2 lg:col-span-1">
-          <PriceTag label="Max" value="4,680" change="unchanged" direction="flat" />
-        </Card>
-      </section>
+      {lists.status === "error" ? (
+        <StatusPanel
+          title={lists.message}
+          actionLabel={copy.retry}
+          onAction={retryLists}
+        />
+      ) : null}
 
-      <Card className="border-dashed">
-        <h2 className="mb-2 text-xl">Compare · Ask · Alerts</h2>
-        <p className="text-sm text-ink/80">
-          Navigation stubs are ready. Wire live prices from the FastAPI backend next —
-          this page only shows the rate-board chrome.
-        </p>
-      </Card>
+      {lists.status === "empty" ? <StatusPanel title={copy.emptyLists} /> : null}
+
+      {lists.status === "ready" ? (
+        <div className="grid gap-6 sm:grid-cols-2">
+          <Select
+            label={copy.crop}
+            name="crop"
+            options={cropOptions}
+            value={crop}
+            placeholder={copy.pickCrop}
+            onChange={(event) => onCropChange(event.target.value)}
+          />
+          <Select
+            label={copy.mandi}
+            name="mandi"
+            options={mandiOptions}
+            value={mandi}
+            placeholder={copy.pickMandi}
+            onChange={(event) => onMandiChange(event.target.value)}
+          />
+        </div>
+      ) : null}
+
+      {!crop || !mandi
+        ? lists.status === "ready"
+          ? (
+              <p className="text-sm text-ink/70">{copy.selectPrompt}</p>
+            )
+          : null
+        : null}
+
+      {showPriceLoading ? <HomeSkeleton label={copy.loadingPrices} /> : null}
+
+      {prices?.status === "error" ? (
+        <StatusPanel
+          title={prices.message}
+          actionLabel={copy.retry}
+          onAction={retryPrices}
+        />
+      ) : null}
+
+      {prices?.status === "empty" ? <StatusPanel title={prices.message} /> : null}
+
+      {prices?.status === "ready" ? (
+        <section className="flex flex-col gap-10" aria-live="polite">
+          <Card className="flex flex-col gap-8 p-6 sm:p-8">
+            <PriceTag
+              size="lg"
+              label={copy.modalLabel}
+              value={formatRupees(modal)}
+              change={changeText}
+              direction={change?.direction ?? "flat"}
+            />
+            <MinMaxBar min={min} max={max} modal={modal} label={copy.rangeLabel} />
+            <p className="text-sm text-ink/70">
+              {copy.dataAsOf}{" "}
+              <time dateTime={prices.latest.date} className="rate-number text-ink">
+                {prices.latest.date}
+              </time>
+              <span className="text-ink/50"> · {prices.latest.mandi}</span>
+            </p>
+          </Card>
+
+          <Card className="flex flex-col gap-5 p-6 sm:p-8">
+            <h2 className="text-xl sm:text-2xl">{copy.chartTitle}</h2>
+            <PriceHistoryChart
+              data={series.map((point) => ({
+                date: point.date,
+                modal: point.modal,
+              }))}
+              emptyLabel={copy.chartEmpty}
+            />
+            <p className="text-sm text-ink/70">
+              {copy.dataAsOf}{" "}
+              <time
+                dateTime={prices.history.data_date}
+                className="rate-number text-ink"
+              >
+                {prices.history.data_date}
+              </time>
+            </p>
+          </Card>
+        </section>
+      ) : null}
     </div>
+  );
+}
+
+function HomeSkeleton({ label }: { label: string }) {
+  return (
+    <div className="flex flex-col gap-10" aria-busy="true" aria-live="polite">
+      <Card className="flex flex-col gap-6 p-6 sm:p-8">
+        <Skeleton className="h-4 w-28" />
+        <Skeleton className="h-14 w-48 sm:h-16 sm:w-56" />
+        <Skeleton className="h-4 w-40" />
+        <Skeleton className="h-3 w-full" />
+        <Skeleton className="h-4 w-36" />
+      </Card>
+      <Card className="flex flex-col gap-4 p-6 sm:p-8">
+        <Skeleton className="h-6 w-40" />
+        <Skeleton className="h-64 w-full" />
+      </Card>
+      <p className="sr-only">{label}</p>
+    </div>
+  );
+}
+
+function StatusPanel({
+  title,
+  actionLabel,
+  onAction,
+}: {
+  title: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}) {
+  return (
+    <Card className="flex flex-col items-start gap-4 border-dashed p-6 sm:p-8">
+      <p className="max-w-xl text-base leading-relaxed text-ink/80">{title}</p>
+      {actionLabel && onAction ? (
+        <Button variant="secondary" onClick={onAction}>
+          {actionLabel}
+        </Button>
+      ) : null}
+    </Card>
   );
 }

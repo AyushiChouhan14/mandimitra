@@ -8,3 +8,5 @@ export { PriceTag } from "./PriceTag";
 export type { PriceTagProps } from "./PriceTag";
 export { Select } from "./Select";
 export type { SelectProps } from "./Select";
+export { Skeleton } from "./Skeleton";
+export type { SkeletonProps } from "./Skeleton";

@@ -8,6 +8,7 @@ export type PriceTagProps = HTMLAttributes<HTMLElement> & {
   unit?: string;
   change?: string;
   direction?: ChangeDirection;
+  size?: "md" | "lg";
 };
 
 const directionClass: Record<ChangeDirection, string> = {
@@ -22,24 +23,35 @@ const directionMark: Record<ChangeDirection, string> = {
   flat: "–",
 };
 
+const valueClass = {
+  md: "text-3xl sm:text-4xl",
+  lg: "text-5xl sm:text-6xl",
+} as const;
+
 export function PriceTag({
   label,
   value,
   unit = "₹/quintal",
   change,
   direction = "flat",
+  size = "md",
   className = "",
   ...props
 }: PriceTagProps) {
   return (
     <div
-      className={["flex flex-col gap-1 text-ink", className].join(" ")}
+      className={["flex flex-col gap-2 text-ink", className].join(" ")}
       {...props}
     >
-      <p className="text-sm font-body text-ink/80">{label}</p>
-      <p className="rate-number text-3xl font-semibold leading-none sm:text-4xl">
+      <p className="text-sm font-body text-ink/80 sm:text-base">{label}</p>
+      <p
+        className={[
+          "rate-number font-semibold leading-none",
+          valueClass[size],
+        ].join(" ")}
+      >
         {value}
-        <span className="ml-2 text-sm font-body font-normal text-ink/70">
+        <span className="ml-2 text-sm font-body font-normal text-ink/70 sm:text-base">
           {unit}
         </span>
       </p>

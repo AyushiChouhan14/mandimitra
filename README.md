@@ -18,11 +18,12 @@ Next.js App Router app with Tailwind. Design tokens match the mandi rate board: 
 
 ```bash
 cd frontend
+cp .env.example .env.local
 npm install
 npm run dev
 ```
 
-Open http://127.0.0.1:3000. The home page is a sample board layout only — it does not show live mandi prices until the API is wired in.
+Open http://127.0.0.1:3000. Set `NEXT_PUBLIC_API_BASE_URL` in `frontend/.env.local` (default `http://127.0.0.1:8000`). The Home page loads crops, mandis, latest modal price, a min–max bar, and a 30-day chart from the FastAPI backend. Start the API first so those requests succeed.
 
 ## Backend
 
