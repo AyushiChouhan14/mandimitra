@@ -69,6 +69,35 @@ class IngestRun(Base):
     message: Mapped[str | None] = mapped_column(String(512))
 
 
+class IngestStateDay(Base):
+    """Per (market date, state) ingest completeness for coverage and signals.
+
+    ``complete`` means every page for that state was fetched. ``partial`` means
+    the run stopped early (cap, timeout, stall, short page). ``next_offset`` is
+    where a later run should resume.
+    """
+
+    __tablename__ = "ingest_state_days"
+    __table_args__ = (
+        UniqueConstraint(
+            "data_date",
+            "state",
+            name="uq_ingest_state_days_date_state",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    data_date: Mapped[dt.date] = mapped_column(Date, nullable=False)
+    state: Mapped[str] = mapped_column(String(255), nullable=False)
+    pages: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    rows_fetched: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # "complete" | "partial"
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    next_offset: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    message: Mapped[str | None] = mapped_column(String(512))
+
+
 class ChatLog(Base):
     """One farmer question, the agent answer, and every tool call for evaluation."""
 

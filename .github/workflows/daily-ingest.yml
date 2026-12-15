@@ -1,5 +1,10 @@
 # GitHub cron uses UTC. "30 13 * * *" is 13:30 UTC, which is 7:00 PM IST.
 # GitHub may start a scheduled run later than that time.
+#
+# Required repository secrets (Settings → Secrets and variables → Actions):
+#   DATA_GOV_API_KEY, AGMARKNET_RESOURCE_ID, DATABASE_URL
+# DATABASE_URL must be hosted PostgreSQL (Neon/Supabase). A local SQLite file
+# on the runner is wiped when the job ends, so prices would not accumulate.
 name: Daily AGMARKNET ingestion
 
 "on":
@@ -24,10 +29,10 @@ jobs:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip

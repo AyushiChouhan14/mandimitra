@@ -112,7 +112,15 @@ python -m app.services.agmarknet
 
 A live success response has `"status": "ok"` and `"source": "agmarknet"`. A failure has `"status": "error"`. The current daily resource does not accept a date filter. Arrival quantity is not in the price feed, so `arrival_tonnes` stays empty until the API sends it. `store_records` is what writes normalized rows into `prices`.
 
-`backend/scripts/ingest.py` pages through that resource and upserts the returned rows. By default it only requests states listed in `INGEST_STATES` (comma-separated, default `Madhya Pradesh`) using the API `filters[state]` parameter, one page series per state. `--all-states` ignores that filter. It prints one progress line per page, then a JSON summary. It does not invent prices. A blank price on a later page leaves an existing stored price in place.
+`backend/scripts/ingest.py` pages through that resource and upserts the returned rows. By default it only requests states listed in `INGEST_STATES` (comma-separated, default `Madhya Pradesh`) using the API `filters[state]` parameter, one full page series per state (no shared page budget — one slow state does not stop the others). Retries keep the same offset (including HTTP 504). Each `(date, state)` is recorded in `ingest_state_days` as `complete` or `partial`. `--all-states` ignores the state filter. It prints progress lines, then a JSON summary (including per-state results). It does not invent prices. A blank price on a later page leaves an existing stored price in place. Forecast/signal ignore dates marked `partial` for the mandi's state.
+
+Read-only coverage:
+
+```bash
+cd backend
+source .venv/bin/activate
+python scripts/coverage_report.py
+```
 
 Optional env vars:
 
@@ -129,6 +137,29 @@ source .venv/bin/activate
 python scripts/ingest.py
 python scripts/ingest.py --max-pages 2
 python scripts/ingest.py --all-states
+```
+
+### Historical backfill
+
+`backend/scripts/backfill.py` fills past days from the historical AGMARKNET resource (`35985678-0d79-46b4-9ed6-6f13308a1d24`), which honors `filters[Arrival_Date]`. It reuses the same cleaning and name normalisation as ingest. New rows always have `is_sample=false`. If a row already exists for the same date, market, commodity, and variety, that row is kept (never updated).
+
+**Dry-run by default** — no database writes unless you pass `--commit`. Before any write plan, it compares one overlapping day against the current daily resource (row counts, matching market+commodity+variety keys, average modal difference, and flags for unit/column mismatch; units must be rupees per quintal).
+
+Default window is the last 30 days; default states come from `INGEST_STATES`. Use a **local** `DATABASE_URL` for the first dry run — do not point at hosted Postgres until you have reviewed the comparison and summary.
+
+```bash
+cd backend
+source .venv/bin/activate
+# Dry-run (fetch + report only) against a throwaway local SQLite file:
+DATABASE_URL=sqlite:///./backfill-dryrun.db python scripts/backfill.py
+
+# Narrow window / states, still dry-run:
+DATABASE_URL=sqlite:///./backfill-dryrun.db python scripts/backfill.py \
+  --start 2026-11-15 --end 2026-12-14 --states "Madhya Pradesh"
+
+# Write only after reviewing the comparison + summary:
+DATABASE_URL=sqlite:///./backfill-dryrun.db python scripts/backfill.py \
+  --start 2026-11-15 --end 2026-12-14 --commit
 ```
 
 ### Mandi coordinates

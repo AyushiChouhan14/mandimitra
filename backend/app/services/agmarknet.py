@@ -183,6 +183,15 @@ class UpsertCounts:
     rejected: int
 
 
+@dataclass(frozen=True)
+class InsertMissingCounts:
+    """Counts for insert-only storage (existing keys are kept, never updated)."""
+
+    inserted: int
+    skipped_duplicates: int
+    rejected: int
+
+
 class AgmarknetClient:
     """HTTP client for https://api.data.gov.in/resource/<resource id>."""
 
@@ -251,6 +260,29 @@ class AgmarknetClient:
         offset: int = 0,
     ) -> AgmarknetPage:
         """Fetch one page. ``limit`` and ``offset`` are sent unchanged to the API."""
+        payload = self.fetch_json(
+            state=state,
+            district=district,
+            market=market,
+            commodity=commodity,
+            on_date=on_date,
+            limit=limit,
+            offset=offset,
+        )
+        return _parse_page(payload, limit=limit, offset=offset)
+
+    def fetch_json(
+        self,
+        *,
+        state: str | None = None,
+        district: str | None = None,
+        market: str | None = None,
+        commodity: str | None = None,
+        on_date: dt.date | None = None,
+        limit: int = 10,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Fetch one page as the raw JSON object (for inspection before normalize)."""
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise AgmarknetError("limit must be an integer of at least 1")
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
@@ -299,7 +331,9 @@ class AgmarknetClient:
                     api_key=self._api_key,
                 ),
             ) from None
-        return _parse_page(payload, limit=limit, offset=offset)
+        if not isinstance(payload, dict):
+            raise AgmarknetError("AGMARKNET returned an invalid response")
+        return payload
 
     def _query_params(
         self,
@@ -393,6 +427,77 @@ def store_records(
             updated += 1
     session.commit()
     return UpsertCounts(inserted=inserted, updated=updated, rejected=rejected)
+
+
+def insert_missing_records(
+    session: Session,
+    records: Sequence[NormalizedPrice | Mapping[str, Any]],
+    *,
+    commit: bool = True,
+) -> InsertMissingCounts:
+    """Insert only new date/market/commodity/variety keys. Keep existing rows unchanged.
+
+    Always sets ``is_sample=False`` on new rows. When ``commit`` is False, nothing
+    is written — the return counts are a dry-run plan against the current DB.
+    """
+    inserted = 0
+    skipped = 0
+    rejected = 0
+    pending: set[tuple[dt.date, str, str, str]] = set()
+    for record in records:
+        normalized = record if isinstance(record, NormalizedPrice) else normalize_record(record)
+        if normalized is None:
+            rejected += 1
+            continue
+        key = (normalized.date, normalized.market, normalized.commodity, normalized.variety)
+        existing = _find_price(session, normalized)
+        if existing is not None or key in pending:
+            skipped += 1
+            continue
+        if not commit:
+            pending.add(key)
+            inserted += 1
+            continue
+        session.add(_to_row(normalized))
+        try:
+            with session.begin_nested():
+                session.flush()
+            pending.add(key)
+            inserted += 1
+        except IntegrityError:
+            # Concurrent insert of the same key — treat as duplicate, keep existing.
+            skipped += 1
+    if commit:
+        session.commit()
+    return InsertMissingCounts(
+        inserted=inserted,
+        skipped_duplicates=skipped,
+        rejected=rejected,
+    )
+
+
+def price_unit_issue(raw: Mapping[str, Any]) -> str | None:
+    """Return a short flag when ``price_unit`` is present and not rupees per quintal."""
+    fields = _index_fields(raw)
+    unit = fields.get("price_unit")
+    if unit is None or _is_missing_price(unit):
+        return None
+    if _is_rupee_quintal(unit):
+        return None
+    return f"price_unit is not rupees per quintal: {unit!r}"
+
+
+def column_issues(raw: Mapping[str, Any]) -> list[str]:
+    """Flag missing identity/price columns after field-name normalisation."""
+    fields = _index_fields(raw)
+    issues: list[str] = []
+    for name in ("state", "district", "market", "commodity", "date"):
+        value = fields.get(name)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            issues.append(f"missing column after normalize: {name}")
+    if "modal_price" not in fields and "min_price" not in fields and "max_price" not in fields:
+        issues.append("missing price columns after normalize: min/max/modal")
+    return issues
 
 
 def _upsert_one(session: Session, record: NormalizedPrice) -> str:

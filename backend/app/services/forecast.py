@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Mandi, Price
+from app.services.ingest_coverage import partial_dates_for_states
 from app.services.prices import is_price_stale
 from app.services.weather import ForecastDay, WeatherError, fetch_forecast, rain_warning_for
 
@@ -85,17 +86,25 @@ class TradeSignal:
 
 
 def load_daily_series(db: Session, crop: str, mandi: str) -> list[DailyPrice]:
-    """One modal price per market date (highest modal wins when varieties collide)."""
+    """One modal price per market date (highest modal wins when varieties collide).
+
+    Dates marked ``partial`` for the mandi's state are omitted so an incomplete
+    ingest day cannot look like a price drop in forecast/signal.
+    """
     rows = db.scalars(
         select(Price)
         .where(Price.commodity == crop, Price.market == mandi)
         .order_by(Price.date.asc(), Price.variety.asc())
     ).all()
+    states = {str(row.state) for row in rows if row.state}
+    skip_dates = partial_dates_for_states(db, states)
     by_date: dict[dt.date, DailyPrice] = {}
     for row in rows:
         if row.modal_price is None:
             continue
         day = _as_date(row.date)
+        if day in skip_dates:
+            continue
         modal = float(row.modal_price)
         arrival = float(row.arrival_tonnes) if row.arrival_tonnes is not None else None
         is_sample = bool(getattr(row, "is_sample", False))

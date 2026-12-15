@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.db import get_db
 from app.main import app
-from app.models import Price
+from app.models import IngestStateDay, Price
 from app.services.forecast import (
     DailyPrice,
     baseline_forecast,
@@ -22,6 +22,7 @@ from app.services.forecast import (
     load_daily_series,
     moving_average_trend_forecast,
 )
+from app.services.ingest_coverage import PARTIAL
 
 
 @pytest.fixture
@@ -96,6 +97,39 @@ def _seed_prices(
             )
         )
     session.commit()
+
+
+def test_load_daily_series_skips_partial_ingest_dates(session: Session) -> None:
+    """Incomplete ingest days must not appear as a sudden price drop."""
+    from sqlalchemy import select
+
+    end = dt.date.today()
+    _seed_prices(session, crop="Wheat", mandi="Indore", n=5, start=100.0, step=1.0, end=end)
+    # Make the latest day look like a crash, but mark that state-day partial.
+    latest_row = session.scalar(
+        select(Price).where(Price.market == "Indore", Price.date == end)
+    )
+    assert latest_row is not None
+    latest_row.modal_price = Decimal("10.00")
+    session.add(
+        IngestStateDay(
+            data_date=end,
+            state="Madhya Pradesh",
+            pages=1,
+            rows_fetched=10,
+            status=PARTIAL,
+            next_offset=200,
+            updated_at=dt.datetime.now(dt.timezone.utc),
+            message="capped",
+        )
+    )
+    session.commit()
+
+    series = load_daily_series(session, "Wheat", "Indore")
+    assert end not in {point.date for point in series}
+    assert len(series) == 4
+    signal = build_signal(series, rain_days=None, today=end)
+    assert signal.data_date == end - dt.timedelta(days=1)
 
 
 def test_baseline_tomorrow_equals_today() -> None:

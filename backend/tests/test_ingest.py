@@ -11,8 +11,9 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db import Base, create_db_engine, normalize_database_url
-from app.models import IngestRun, Price
+from app.models import IngestRun, IngestStateDay, Price
 from app.services.agmarknet import AgmarknetError, AgmarknetPage, NormalizedPrice
+from app.services.ingest_coverage import COMPLETE, PARTIAL
 from scripts.ingest import (
     DEFAULT_PAGE_SIZE,
     MAX_ATTEMPTS,
@@ -36,6 +37,7 @@ _SUMMARY_KEYS = {
     "retries",
     "source",
     "stalled",
+    "states",
     "status",
     "updated",
 }
@@ -206,11 +208,11 @@ def test_empty_page_before_a_positive_total_is_retried(
     assert set(summary) == _SUMMARY_KEYS
     assert delays == [2.0]
     assert [call["offset"] for call in client.calls] == [0, 1, 1]
-    assert [args[0] for args, _kwargs in printed] == [
-        "page 1 fetched 1 running 1 elapsed 2.5s",
-        "warning: empty page 2, 1 rows still missing",
-        "page 2 fetched 1 running 2 elapsed 4.0s",
-    ]
+    lines = [args[0] for args, _kwargs in printed]
+    assert "state start (all)" in lines
+    assert "page 1 fetched 1 running 1 elapsed 2.5s" in lines
+    assert "warning: empty page 2, 1 rows still missing" in lines
+    assert "page 2 fetched 1 running 2 elapsed 4.0s" in lines
     assert all(kwargs.get("flush") is True for _args, kwargs in printed)
     with _factory(session)() as db:
         recorded = db.scalars(select(IngestRun)).one()
@@ -470,6 +472,8 @@ def _run_main(
     monkeypatch.setattr("scripts.ingest.time.sleep", lambda _delay: None)
     monkeypatch.setattr("scripts.ingest.random.random", lambda: 0.5)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setenv("DATA_GOV_API_KEY", "test-key")
+    monkeypatch.setenv("AGMARKNET_RESOURCE_ID", "9ef84268-d588-465a-a308-a864a43d0070")
     args = [] if argv is None else list(argv)
     if "--all-states" not in args:
         args.append("--all-states")
@@ -629,17 +633,41 @@ def test_postgres_url_normalization_and_sqlite_default() -> None:
 
 def test_github_actions_refuses_sqlite(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("DATA_GOV_API_KEY", "test-key")
+    monkeypatch.setenv("AGMARKNET_RESOURCE_ID", "9ef84268-d588-465a-a308-a864a43d0070")
     monkeypatch.delenv("DATABASE_URL", raising=False)
 
     def fail_if_called() -> None:
         raise AssertionError("database setup should not run")
 
     monkeypatch.setattr("scripts.ingest.init_db", fail_if_called)
-    assert github_actions_database_error() == "GitHub Actions requires DATABASE_URL to be a hosted PostgreSQL URL."
+    message = github_actions_database_error()
+    assert message is not None
+    assert "DATABASE_URL" in message
+    assert "hosted PostgreSQL" in message
     assert main() == 1
     output = capsys.readouterr().out
+    assert "DATABASE_URL" in output
     assert "hosted PostgreSQL" in output
     assert "api-key" not in output
+    assert "test-key" not in output
+
+
+def test_missing_data_gov_key_exits_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scripts.ingest import missing_required_env_error
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("DATA_GOV_API_KEY", raising=False)
+    monkeypatch.setenv("AGMARKNET_RESOURCE_ID", "9ef84268-d588-465a-a308-a864a43d0070")
+
+    err = missing_required_env_error()
+    assert err is not None
+    assert "DATA_GOV_API_KEY" in err
+    assert main() == 1
+    output = capsys.readouterr().out
+    assert "Missing required environment variable: DATA_GOV_API_KEY" in output
 
 
 def test_database_failure_does_not_print_the_url(
@@ -651,11 +679,14 @@ def test_database_failure_does_not_print_the_url(
 
     monkeypatch.setattr("scripts.ingest.init_db", explode)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setenv("DATA_GOV_API_KEY", "test-key")
+    monkeypatch.setenv("AGMARKNET_RESOURCE_ID", "9ef84268-d588-465a-a308-a864a43d0070")
     assert main() == 1
     output = capsys.readouterr().out
     assert "Could not connect to the database." in output
     assert "supersecret" not in output
     assert "db.example.com" not in output
+    assert "test-key" not in output
 
 
 def test_each_page_prints_a_flushed_progress_line(
@@ -682,10 +713,11 @@ def test_each_page_prints_a_flushed_progress_line(
         clock=lambda: next(times),
     )
 
-    assert [args[0] for args, _kwargs in printed] == [
-        "page 1 fetched 1 running 1 elapsed 2.4s",
-        "page 2 fetched 1 running 2 elapsed 5.0s",
-    ]
+    lines = [str(args[0]) for args, _kwargs in printed]
+    assert "state start (all)" in lines
+    assert "page 1 fetched 1 running 1 elapsed 2.4s" in lines
+    assert "page 2 fetched 1 running 2 elapsed 5.0s" in lines
+    assert any(line.startswith("state done (all)") for line in lines)
     assert all(kwargs.get("flush") is True for _args, kwargs in printed)
     assert summary["status"] == "ok"
     assert summary["complete"] is True
@@ -720,6 +752,139 @@ def test_state_filter_fetches_one_series_per_state(session: Session) -> None:
     assert summary["api_total"] == 2
     assert [call["state"] for call in client.calls] == ["Madhya Pradesh", "Rajasthan"]
     assert [call["offset"] for call in client.calls] == [0, 0]
+    states_summary = summary["states"]
+    assert isinstance(states_summary, list) and len(states_summary) == 2
+    assert all(item["status"] == COMPLETE and item["finished"] for item in states_summary)
+    with _factory(session)() as db:
+        coverage = db.scalars(select(IngestStateDay).order_by(IngestStateDay.state)).all()
+    assert [(row.state, row.status) for row in coverage] == [
+        ("Madhya Pradesh", COMPLETE),
+        ("Rajasthan", COMPLETE),
+    ]
+
+
+def test_failed_state_does_not_block_later_states(session: Session) -> None:
+    client = StubClient(
+        pages=[
+            _page([_price(market="Jaipur", state="Rajasthan")], total=1, offset=0),
+        ],
+        errors=[
+            AgmarknetError(
+                "AGMARKNET is unavailable (HTTP 504)",
+                status_code=504,
+                detail="exception_type=HTTPStatusError; http_status=504",
+            ),
+            AgmarknetError(
+                "AGMARKNET is unavailable (HTTP 504)",
+                status_code=504,
+                detail="exception_type=HTTPStatusError; http_status=504",
+            ),
+            AgmarknetError(
+                "AGMARKNET is unavailable (HTTP 504)",
+                status_code=504,
+                detail="exception_type=HTTPStatusError; http_status=504",
+            ),
+            AgmarknetError(
+                "AGMARKNET is unavailable (HTTP 504)",
+                status_code=504,
+                detail="exception_type=HTTPStatusError; http_status=504",
+            ),
+            AgmarknetError(
+                "AGMARKNET is unavailable (HTTP 504)",
+                status_code=504,
+                detail="exception_type=HTTPStatusError; http_status=504",
+            ),
+        ],
+    )
+    summary = run_ingestion(
+        client=client,
+        session_factory=_factory(session),
+        page_size=1,
+        sleep=lambda _delay: None,
+        max_attempts=5,
+        states=["Madhya Pradesh", "Rajasthan"],
+        rng=lambda: 0.5,
+    )
+
+    assert summary["status"] == "partial"
+    assert summary["complete"] is False
+    assert summary["inserted"] == 1
+    assert [call["state"] for call in client.calls][-1] == "Rajasthan"
+    states_summary = summary["states"]
+    assert isinstance(states_summary, list)
+    assert states_summary[0]["state"] == "Madhya Pradesh"
+    assert states_summary[0]["status"] == PARTIAL
+    assert states_summary[1]["state"] == "Rajasthan"
+    assert states_summary[1]["status"] == COMPLETE
+
+
+def test_resume_offset_continues_from_partial_state(session: Session) -> None:
+    day = dt.date.today()
+    with _factory(session)() as db:
+        db.add(
+            IngestStateDay(
+                data_date=day,
+                state="Madhya Pradesh",
+                pages=1,
+                rows_fetched=1,
+                status=PARTIAL,
+                next_offset=1,
+                updated_at=dt.datetime.now(dt.timezone.utc),
+                message="paused",
+            )
+        )
+        db.add(
+            Price(
+                date=day,
+                state="Madhya Pradesh",
+                district="Indore",
+                market="Test A",
+                commodity="Test Wheat",
+                variety="",
+                modal_price=Decimal("10.00"),
+                is_sample=False,
+            )
+        )
+        db.commit()
+
+    client = StubClient(
+        [
+            _page(
+                [
+                    _price(
+                        date=day,
+                        market="Test B",
+                        state="Madhya Pradesh",
+                        modal_price=Decimal("11.00"),
+                    )
+                ],
+                total=2,
+                offset=1,
+            ),
+        ]
+    )
+    summary = run_ingestion(
+        client=client,
+        session_factory=_factory(session),
+        page_size=1,
+        sleep=lambda _delay: None,
+        states=["Madhya Pradesh"],
+        rng=lambda: 0.5,
+    )
+
+    assert client.calls[0]["offset"] == 1
+    assert summary["status"] == "ok"
+    assert summary["complete"] is True
+    with _factory(session)() as db:
+        row = db.scalar(
+            select(IngestStateDay).where(
+                IngestStateDay.state == "Madhya Pradesh",
+                IngestStateDay.data_date == day,
+            )
+        )
+    assert row is not None
+    assert row.status == COMPLETE
+    assert row.next_offset == 0
 
 
 def test_all_states_flag_skips_state_filter(
