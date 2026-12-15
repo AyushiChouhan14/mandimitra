@@ -248,21 +248,25 @@ rm ~/Library/LaunchAgents/com.mandimitra.ingest.plist
 
 If the Mac is **asleep** at 7 PM, launchd usually runs the job when it **wakes**. If the Mac is **fully powered off** at 7 PM, that day’s run is **missed** (launchd does not backfill missed calendar times after a cold boot in this setup).
 
-### GitHub Actions (manual only)
+### GitHub Actions (daily schedule + manual)
 
-The workflow `.github/workflows/daily-ingest.yml` is **manual-only** (`workflow_dispatch`). GitHub-hosted runners are often in the US and frequently cannot reach `data.gov.in`. Prefer the **Render Cron Job** (or Railway cron) in **Singapore**.
+The workflow `.github/workflows/daily-ingest.yml` runs on a **schedule** (`30 13 * * *` UTC = 19:00 IST) and on **workflow_dispatch** (manual). GitHub-hosted runners are often in the US and sometimes cannot reach `data.gov.in`; re-run manually or ingest from a machine that can if ConnectTimeout appears.
 
-Create repository secrets if you still want a manual Actions run: Settings → Secrets and variables → Actions → New repository secret:
+Create repository secrets: **Settings → Secrets and variables → Actions → Secrets → New repository secret**:
 
+- `DATABASE_URL`
 - `DATA_GOV_API_KEY`
 - `AGMARKNET_RESOURCE_ID`
-- `DATABASE_URL`
 
-`DATABASE_URL` must be the hosted PostgreSQL URL. The workflow reads only those secrets and does not contain credential values.
+Optional repository variable: **Settings → Secrets and variables → Actions → Variables → New repository variable**:
+
+- `INGEST_STATES` (e.g. `Madhya Pradesh`)
+
+`SAMPLE_MODE` is set to `false` in the workflow. `DATABASE_URL` must be the hosted PostgreSQL URL. The job prints only a row-count summary (status, received, inserted, updated, rejected, pages, data_date) — never secret values.
 
 Manual run: Actions → Daily AGMARKNET ingestion → Run workflow.
 
-The job installs `backend/requirements.txt` with Python 3.11 and runs `python backend/scripts/ingest.py` from the repository root. Job and step timeouts are 60 minutes. Exit 0 for `"ok"`, `"ok_unverified"`, or `"partial"`; `"error"` exits 1.
+The job uses Python 3.12, installs `backend/requirements.txt`, and runs `python scripts/ingest.py` from `backend/`. Timeouts are 60 minutes. Non-zero ingest exit fails the job.
 
 ## Deploy (Render + Vercel + Neon)
 
@@ -282,8 +286,9 @@ Blueprint file: `render.yaml` (region **Singapore**, closest Render region to In
 | Service | Type | Build | Start |
 | --- | --- | --- | --- |
 | `mandimitra-api` | Web | `pip install -r requirements.txt` (rootDir `backend`) | `uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
-| `mandimitra-ingest` | Cron `30 13 * * *` UTC (= 19:00 IST) | same | `python scripts/ingest.py` |
 | `mandimitra-telegram` | Background Worker | `pip install -r requirements.txt` (rootDir `bot`) | `python -m app` |
+
+Daily ingest is **not** in `render.yaml` (avoids a paid Render Cron). Use GitHub Actions instead. A Render Cron Job remains optional if you add one manually later.
 
 **Health check:** `GET /health` → `{"status":"ok","sample_mode":false}` (Render path `/health`).
 
@@ -328,8 +333,8 @@ If the free web tier sleeps: the first request after idle is slow; Telegram `BAC
 5. Vercel → Add New Project → repo → Root Directory `frontend` → set `NEXT_PUBLIC_API_BASE_URL` → Deploy.
 6. Copy the Vercel URL → Render API → add it to `CORS_ORIGINS` → save / redeploy API.
 7. Render → `mandimitra-telegram` → set `BACKEND_URL` to the API URL + `TELEGRAM_BOT_TOKEN` + `LLM_API_KEY` → deploy worker.
-8. Render → Cron `mandimitra-ingest` → confirm schedule `30 13 * * *` and env → Trigger one manual run if the UI allows.
-9. GitHub → Actions → confirm Daily AGMARKNET ingestion is manual-only (optional backup secrets only).
+8. GitHub → Settings → Secrets and variables → Actions → add `DATABASE_URL`, `DATA_GOV_API_KEY`, `AGMARKNET_RESOURCE_ID` (and optional variable `INGEST_STATES`).
+9. GitHub → Actions → Daily AGMARKNET ingestion → Run workflow once to verify.
 
 ### Smoke test
 

@@ -935,18 +935,20 @@ def test_empty_page_outcome_is_stored_when_the_message_column_is_missing(tmp_pat
     engine.dispose()
 
 
-def test_workflow_is_manual_only_and_uses_repository_secrets() -> None:
+def test_workflow_is_scheduled_and_uses_repository_secrets() -> None:
     text = _WORKFLOW.read_text()
-    # GitHub runners often cannot reach data.gov.in — schedule lives on Render/Railway.
-    assert "schedule:" not in text
+    assert 'cron: "30 13 * * *"' in text
     assert "workflow_dispatch" in text
-    assert 'python-version: "3.11"' in text
+    assert 'python-version: "3.12"' in text
     assert "cache: pip" in text
     assert "backend/requirements.txt" in text
-    assert "python backend/scripts/ingest.py" in text
+    assert "python scripts/ingest.py" in text
+    assert "working-directory: backend" in text
+    assert "SAMPLE_MODE: \"false\"" in text or "SAMPLE_MODE: 'false'" in text or 'SAMPLE_MODE: "false"' in text
     assert "secrets.DATA_GOV_API_KEY" in text
     assert "secrets.AGMARKNET_RESOURCE_ID" in text
     assert "secrets.DATABASE_URL" in text
+    assert "vars.INGEST_STATES" in text
     assert text.count("timeout-minutes: 60") >= 1
     assert "timeout-minutes: 90" not in text
     assert "contents: read" in text
