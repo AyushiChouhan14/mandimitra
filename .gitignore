@@ -18,6 +18,11 @@ pip-wheel-metadata/
 .venv/
 venv/
 env/
+bot/.venv/
+
+# Bot local data (language SQLite, etc.)
+bot/data/
+!bot/data/.gitkeep
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

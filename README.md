@@ -12,6 +12,23 @@ AI-powered mandi price advisor for Indian farmers. It helps decide whether to se
 
 Copy `.env.example` to `.env` and fill in the keys. Do not commit `.env`.
 
+## Telegram bot
+
+Async polling bot in `bot/` (`python-telegram-bot`). It posts farmer questions to `POST /chat` with the user’s saved language (SQLite by chat ID, default Hindi). Voice notes are transcribed with the same `LLM_API_KEY` (Gemini) before calling `/chat`.
+
+```bash
+# 1) API running on BACKEND_URL (default http://127.0.0.1:8000)
+# 2) Repo .env has TELEGRAM_BOT_TOKEN, BACKEND_URL, LLM_API_KEY
+cd bot
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python -m app
+pytest -q   # fake backend; no live Telegram
+```
+
+See `bot/README.md` for commands (`/start`, `/language`, `/help`) and voice behaviour.
+
 ## Frontend
 
 Next.js App Router app with Tailwind. Design tokens match the mandi rate board: cream, sand, ink, green, turmeric, up, and down. Headings use Fraunces; body uses Mukta with a Devanagari subset. Shared UI lives in `frontend/components/ui` (Button, Card, PriceTag, Badge, Select). Top nav: Home, Compare, Ask, Alerts, plus हिंदी/English (choice saved in `localStorage`). UI strings live in `frontend/locales/en.json` and `hi.json`; crop selectors show both scripts (e.g. `Soyabean / सोयाबीन`).

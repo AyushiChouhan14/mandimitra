@@ -334,19 +334,25 @@ def main(argv: list[str] | None = None) -> int:
     return 1
 
 
-def _check_alerts_after_ingest() -> None:
-    """After new prices are saved, mark any crossed active alerts as triggered."""
+def _check_alerts_after_ingest() -> int:
+    """After new prices are saved, mark any crossed active alerts as triggered.
+
+    Human-readable progress goes to stderr so stdout stays a single JSON object
+    for scripts/tests that parse the summary.
+    """
     try:
         from app.services.alerts import check_alerts
     except Exception as exc:  # noqa: BLE001
-        print(f"alerts: could not load checker ({exc})", flush=True)
-        return
+        print(f"alerts: could not load checker ({exc})", file=sys.stderr, flush=True)
+        return 0
     try:
         with SessionLocal() as session:
             triggered = check_alerts(session)
-        print(f"alerts: triggered {triggered}", flush=True)
+        print(f"alerts: triggered {triggered}", file=sys.stderr, flush=True)
+        return int(triggered)
     except Exception as exc:  # noqa: BLE001
-        print(f"alerts: check failed ({exc})", flush=True)
+        print(f"alerts: check failed ({exc})", file=sys.stderr, flush=True)
+        return 0
 
 
 def github_actions_database_error() -> str | None:
