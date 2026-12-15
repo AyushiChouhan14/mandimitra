@@ -93,3 +93,29 @@ def init_db() -> None:
     from app import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    _ensure_prices_is_sample_column()
+
+
+def _ensure_prices_is_sample_column() -> None:
+    """Add prices.is_sample on older databases created before the column existed."""
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(engine)
+    if "prices" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("prices")}
+    if "is_sample" in columns:
+        return
+    dialect = engine.dialect.name
+    with engine.begin() as connection:
+        if dialect == "sqlite":
+            connection.execute(
+                text("ALTER TABLE prices ADD COLUMN is_sample BOOLEAN NOT NULL DEFAULT 0")
+            )
+        else:
+            connection.execute(
+                text(
+                    "ALTER TABLE prices ADD COLUMN IF NOT EXISTS "
+                    "is_sample BOOLEAN NOT NULL DEFAULT FALSE"
+                )
+            )

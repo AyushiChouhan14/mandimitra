@@ -115,6 +115,44 @@ def test_latest_price_returns_newest_record(session: Session, client: TestClient
     assert Decimal(str(body["min_price"])) == Decimal("30.00")
     assert Decimal(str(body["max_price"])) == Decimal("40.00")
     assert Decimal(str(body["modal_price"])) == Decimal("35.00")
+    # 2024-03-20 is always more than 3 days before "today" in these tests.
+    assert body["is_stale"] is True
+
+
+def test_latest_price_is_stale_flag_with_fake_old_and_fresh_dates(
+    session: Session, client: TestClient
+) -> None:
+    from app.services.prices import is_price_stale
+
+    old = dt.date.today() - dt.timedelta(days=5)
+    fresh = dt.date.today() - dt.timedelta(days=1)
+
+    assert is_price_stale(old) is True
+    assert is_price_stale(fresh) is False
+    assert is_price_stale(dt.date.today() - dt.timedelta(days=3)) is False
+    assert is_price_stale(dt.date.today() - dt.timedelta(days=4)) is True
+
+    _add(session, date=old, modal_price=Decimal("20.00"))
+    session.commit()
+    old_body = client.get(
+        "/prices/latest", params={"crop": "Test Wheat", "mandi": "Test Mandi"}
+    ).json()
+    assert old_body["date"] == old.isoformat()
+    assert old_body["is_stale"] is True
+
+    _add(session, date=fresh, modal_price=Decimal("25.00"))
+    session.commit()
+    fresh_body = client.get(
+        "/prices/latest", params={"crop": "Test Wheat", "mandi": "Test Mandi"}
+    ).json()
+    assert fresh_body["date"] == fresh.isoformat()
+    assert fresh_body["is_stale"] is False
+
+    history = client.get(
+        "/prices/history", params={"crop": "Test Wheat", "mandi": "Test Mandi"}
+    ).json()
+    assert history["data_date"] == fresh.isoformat()
+    assert history["is_stale"] is False
 
 
 def test_price_history_is_ordered_by_date(session: Session, client: TestClient) -> None:
@@ -128,6 +166,7 @@ def test_price_history_is_ordered_by_date(session: Session, client: TestClient) 
     assert response.status_code == 200
     body = response.json()
     assert body["data_date"] == "2024-03-20"
+    assert body["is_stale"] is True
     assert [row["date"] for row in body["prices"]] == ["2024-03-01", "2024-03-20"]
     assert [Decimal(str(row["modal_price"])) for row in body["prices"]] == [
         Decimal("11.00"),

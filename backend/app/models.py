@@ -33,6 +33,8 @@ class Price(Base):
     max_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     modal_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     arrival_tonnes: Mapped[Decimal | None] = mapped_column(Numeric(12, 3))
+    # True for rows from seed_sample.py — never treat as live market prices.
+    is_sample: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
 class Mandi(Base):

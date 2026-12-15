@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.agent.prompt import language_instruction
 from app.agent.provider import (
     BUSY_MESSAGE,
     ChatMessage,
@@ -20,7 +21,7 @@ from app.agent.provider import (
     ToolCall,
     ToolSpec,
 )
-from app.agent.runner import run_chat
+from app.agent.runner import normalize_ui_language, run_chat
 from app.agent.tools import tool_get_price, tool_get_trend
 from app.db import get_db
 from app.main import app
@@ -144,6 +145,82 @@ def test_get_price_tool_returns_stored_modal(session: Session) -> None:
     assert result["mandi"] == "Bhopal"
     assert result["modal_price"] == 4350.0
     assert result["unit"] == "INR per quintal"
+    assert result["is_sample"] is False
+    assert "price_day_en" in result
+    assert "price_day_hi" in result
+    assert result["crop_en"] == "Soyabean"
+    assert result["crop_hi"] == "सोयाबीन"
+    assert result["mandi_en"] == "Bhopal"
+    assert result["mandi_hi"] == "भोपाल"
+    assert "सोयाबीन" in result["crop_bilingual"]
+    assert "भोपाल" in result["mandi_bilingual"]
+    assert result["is_stale"] is False
+
+
+def test_get_price_tool_flags_stale_when_older_than_three_days(session: Session) -> None:
+    old = dt.date.today() - dt.timedelta(days=5)
+    session.add(
+        Price(
+            date=old,
+            state="Madhya Pradesh",
+            district="Bhopal",
+            market="Bhopal",
+            commodity="Soyabean",
+            variety="Yellow",
+            min_price=Decimal("4000.00"),
+            max_price=Decimal("4300.00"),
+            modal_price=Decimal("4100.00"),
+            arrival_tonnes=Decimal("18.000"),
+        )
+    )
+    session.commit()
+
+    result = tool_get_price(session, crop="Soyabean", mandi="Bhopal")
+    assert result["ok"] is True
+    assert result["is_stale"] is True
+    assert result["market_date"] == old.isoformat()
+    assert result["stale_note_en"]
+    assert "local mandi" in result["stale_note_en"].casefold()
+    assert result["stale_note_hi"]
+    assert "मंडी" in result["stale_note_hi"]
+
+
+def test_get_price_tool_not_stale_at_three_days(session: Session) -> None:
+    session.add(
+        Price(
+            date=dt.date.today() - dt.timedelta(days=3),
+            state="Madhya Pradesh",
+            district="Bhopal",
+            market="Bhopal",
+            commodity="Soyabean",
+            variety="Yellow",
+            min_price=Decimal("4000.00"),
+            max_price=Decimal("4300.00"),
+            modal_price=Decimal("4100.00"),
+        )
+    )
+    session.commit()
+    result = tool_get_price(session, crop="Soyabean", mandi="Bhopal")
+    assert result["ok"] is True
+    assert result["is_stale"] is False
+
+
+def test_get_price_tool_flags_sample_rows(session: Session) -> None:
+    from sqlalchemy import select
+
+    from app.models import Price
+
+    _seed_price(session)
+    row = session.scalars(select(Price)).first()
+    assert row is not None
+    row.is_sample = True
+    session.commit()
+
+    result = tool_get_price(session, crop="Soyabean", mandi="Bhopal")
+    assert result["ok"] is True
+    assert result["is_sample"] is True
+    assert "sample" in (result["sample_note_en"] or "").casefold()
+    assert result["sample_note_hi"]
 
 
 def test_get_trend_tool_reports_change(session: Session) -> None:
@@ -213,16 +290,104 @@ def test_chat_route_with_fake_provider(
             LLMTurn(text="Modal price is 4350.", tool_calls=[]),
         ]
     )
-    monkeypatch.setattr("app.routes.chat.run_chat", lambda db, message, locale_hint=None: run_chat(
-        db, message, provider=provider, locale_hint=locale_hint
-    ))
+    monkeypatch.setattr(
+        "app.routes.chat.run_chat",
+        lambda db, message, language="en", locale_hint=None: run_chat(
+            db,
+            message,
+            provider=provider,
+            language=language,
+            locale_hint=locale_hint,
+        ),
+    )
 
-    response = client.post("/chat", json={"message": "Soybean ka bhav Bhopal mein?"})
+    response = client.post(
+        "/chat",
+        json={"message": "Soybean ka bhav Bhopal mein?", "language": "en"},
+    )
     assert response.status_code == 200
     body = response.json()
     assert body["answer"] == "Modal price is 4350."
     assert body["tools_used"][0]["name"] == "get_price"
     assert body["log_id"] is not None
+    assert body["language"] == "en"
+    assert "guarantee" in body["disclaimer"].casefold()
+
+
+def test_chat_route_passes_ui_language_into_prompt(
+    session: Session,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_price(session)
+    seen: dict[str, str] = {}
+
+    class CaptureProvider:
+        def complete(self, *, system: str, messages: list[ChatMessage], tools: list[ToolSpec]) -> LLMTurn:
+            seen["system"] = system
+            return LLMTurn(text="भोपाल में सोयाबीन का आम भाव 4350 रुपये है।", tool_calls=[])
+
+    monkeypatch.setattr(
+        "app.routes.chat.run_chat",
+        lambda db, message, language="en", locale_hint=None: run_chat(
+            db,
+            message,
+            provider=CaptureProvider(),
+            language=language,
+            locale_hint=locale_hint,
+        ),
+    )
+
+    response = client.post(
+        "/chat",
+        json={"message": "Soybean ka bhav Bhopal mein?", "language": "hi"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["language"] == "hi"
+    assert "आम" in body["disclaimer"] or "गारंटी" in body["disclaimer"]
+    assert "Reply in Hindi" in seen["system"]
+    assert "UI language setting overrides" in seen["system"]
+
+
+def test_normalize_ui_language_and_instruction() -> None:
+    assert normalize_ui_language("en") == "en"
+    assert normalize_ui_language("hi") == "hi"
+    assert normalize_ui_language("HI-IN") == "hi"
+    assert normalize_ui_language(None) == "en"
+    assert "Reply in English" in language_instruction("en")
+    assert "crop_en" in language_instruction("en")
+    assert "no Devanagari" in language_instruction("en")
+    assert "Reply in Hindi" in language_instruction("hi")
+    assert "crop_hi" in language_instruction("hi")
+    assert "Hinglish" in language_instruction("en")
+
+
+def test_market_day_phrases_include_calendar_date() -> None:
+    from app.agent.tools import _market_day_phrases
+
+    today = dt.date.today()
+    yesterday = today - dt.timedelta(days=1)
+    older = today - dt.timedelta(days=5)
+
+    today_phrases = _market_day_phrases(today)
+    assert today_phrases["en"] == "today's price"
+    assert today_phrases["hi"] == "आज का भाव"
+    assert today_phrases["is_today"] is True
+
+    y_phrases = _market_day_phrases(yesterday)
+    assert y_phrases["is_today"] is False
+    assert y_phrases["en"].startswith("yesterday's price (")
+    assert y_phrases["en"].endswith(")")
+    assert str(yesterday.day) in y_phrases["en"]
+    assert y_phrases["hi"].startswith("कल का भाव (")
+    assert str(yesterday.day) in y_phrases["hi"]
+
+    older_phrases = _market_day_phrases(older)
+    assert older_phrases["is_today"] is False
+    assert older_phrases["en"].startswith("price from ")
+    assert str(older.day) in older_phrases["en"]
+    assert "का भाव" in older_phrases["hi"]
 
 
 def test_gemini_retries_503_then_succeeds() -> None:

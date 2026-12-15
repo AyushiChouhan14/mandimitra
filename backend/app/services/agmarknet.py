@@ -438,6 +438,7 @@ def _to_row(record: NormalizedPrice) -> Price:
         max_price=record.max_price,
         modal_price=record.modal_price,
         arrival_tonnes=record.arrival_tonnes,
+        is_sample=False,
     )
 
 

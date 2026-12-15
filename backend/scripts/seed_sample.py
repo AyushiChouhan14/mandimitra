@@ -107,6 +107,7 @@ def seed_sample_db(*, database_url: str = SAMPLE_DATABASE_URL) -> dict[str, obje
                             max_price=Decimal(f"{maximum:.2f}"),
                             modal_price=Decimal(f"{modal:.2f}"),
                             arrival_tonnes=Decimal(f"{20 + mandi_index * 3 + (day_index % 7):.3f}"),
+                            is_sample=True,
                         )
                     )
                     price_rows += 1

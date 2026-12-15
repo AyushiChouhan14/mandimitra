@@ -19,6 +19,15 @@ from app.schemas import (
 )
 from app.services.geo import haversine_km
 
+# Latest price older than this many calendar days is treated as stale.
+STALE_AFTER_DAYS = 3
+
+
+def is_price_stale(market_date: dt.date, *, today: dt.date | None = None) -> bool:
+    """True when ``market_date`` is more than ``STALE_AFTER_DAYS`` before today."""
+    ref = today or dt.date.today()
+    return (ref - market_date).days > STALE_AFTER_DAYS
+
 
 def list_crops(db: Session) -> CropListResponse | None:
     names = db.scalars(select(Price.commodity).distinct().order_by(Price.commodity)).all()
@@ -78,13 +87,16 @@ def price_history(db: Session, crop: str, mandi: str, days: int) -> HistoryRespo
             min_price=row.min_price,
             max_price=row.max_price,
             modal_price=row.modal_price,
+            is_sample=bool(getattr(row, "is_sample", False)),
         )
         for row in rows
     ]
+    data_date = points[-1].date
     return HistoryResponse(
         crop=crop,
         mandi=mandi,
-        data_date=points[-1].date,
+        data_date=data_date,
+        is_stale=is_price_stale(data_date),
         prices=points,
     )
 
@@ -139,6 +151,7 @@ def compare_district(
                 longitude=longitude,
                 distance_km=distance_km,
                 coord_source=coord_source,
+                is_sample=bool(getattr(row, "is_sample", False)),
             )
         )
     return ComparisonResponse(
@@ -182,16 +195,19 @@ def _normalize_coord_source(value: str | None) -> str | None:
 
 
 def _quote(row: Price) -> PriceQuote:
+    market_date = _as_date(row.date)
     return PriceQuote(
         crop=row.commodity,
         mandi=row.market,
         state=row.state,
         district=row.district,
         variety=row.variety,
-        date=_as_date(row.date),
+        date=market_date,
         min_price=row.min_price,
         max_price=row.max_price,
         modal_price=row.modal_price,
+        is_sample=bool(getattr(row, "is_sample", False)),
+        is_stale=is_price_stale(market_date),
     )
 
 

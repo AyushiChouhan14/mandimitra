@@ -44,6 +44,7 @@ def test_tables_have_expected_columns(session: Session) -> None:
         "max_price",
         "modal_price",
         "arrival_tonnes",
+        "is_sample",
     }
     assert mandi_columns == {
         "id",

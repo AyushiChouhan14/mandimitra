@@ -35,6 +35,9 @@ class PriceQuote(BaseModel):
     min_price: Decimal | None
     max_price: Decimal | None
     modal_price: Decimal | None
+    is_sample: bool = False
+    # True when ``date`` is more than 3 calendar days before today.
+    is_stale: bool = False
 
 
 class HistoryPoint(BaseModel):
@@ -43,12 +46,15 @@ class HistoryPoint(BaseModel):
     min_price: Decimal | None
     max_price: Decimal | None
     modal_price: Decimal | None
+    is_sample: bool = False
 
 
 class HistoryResponse(BaseModel):
     crop: str
     mandi: str
     data_date: dt.date
+    # True when ``data_date`` is more than 3 calendar days before today.
+    is_stale: bool = False
     prices: list[HistoryPoint]
 
 
@@ -64,6 +70,7 @@ class ComparisonItem(BaseModel):
     longitude: float | None = None
     distance_km: float | None = None
     coord_source: str | None = None
+    is_sample: bool = False
 
 
 class ComparisonResponse(BaseModel):
@@ -131,6 +138,9 @@ class ChatToolCall(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str
+    # UI language from the frontend ("en" | "hi"). Overrides question language.
+    language: str = "en"
+    # Deprecated alias; prefer ``language``.
     locale: str | None = None
 
 
@@ -138,6 +148,7 @@ class ChatResponse(BaseModel):
     answer: str
     tools_used: list[ChatToolCall]
     log_id: int | None = None
+    language: str = "en"
     disclaimer: str = (
         "This is guidance based on past data, not a guarantee."
     )
