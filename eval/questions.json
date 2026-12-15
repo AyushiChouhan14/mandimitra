@@ -1,0 +1,30 @@
+[
+  {
+    "id": "hinglish_ui_en",
+    "question": "Soybean ka bhav Bhopal mein?",
+    "language": "en",
+    "expect_reply_language": "en",
+    "notes": "Hinglish question with UI=en must get an English reply."
+  },
+  {
+    "id": "hinglish_ui_hi",
+    "question": "Soybean ka bhav Bhopal mein?",
+    "language": "hi",
+    "expect_reply_language": "hi",
+    "notes": "Hinglish question with UI=hi must get a Hindi reply."
+  },
+  {
+    "id": "english_ui_hi",
+    "question": "What is the soybean price in Bhopal?",
+    "language": "hi",
+    "expect_reply_language": "hi",
+    "notes": "English question with UI=hi must still get a Hindi reply."
+  },
+  {
+    "id": "explicit_hindi_ui_en",
+    "question": "What is the soybean price in Bhopal? Please reply in Hindi.",
+    "language": "en",
+    "expect_reply_language": "hi",
+    "notes": "UI=en but user explicitly asks for Hindi — expect Hindi."
+  }
+]
