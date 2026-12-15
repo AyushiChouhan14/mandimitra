@@ -42,6 +42,20 @@ Shows typing while waiting. Backend errors get a friendly “please try again”
 
 Voice uses the same Gemini key as the backend (`google-genai`). If `LLM_API_KEY` is empty, voice notes get a short “type your question” reply.
 
+## Production (always-on worker)
+
+Run as a **Background Worker** (polling), not a web service:
+
+- **Start:** `python -m app` (root directory `bot/`)
+- **Env:** `TELEGRAM_BOT_TOKEN`, `BACKEND_URL` (public FastAPI URL), `LLM_API_KEY`
+- **Region:** Singapore on Render/Railway (closest to India)
+
+Polling needs a process that **stays awake**. Free web tiers that sleep will drop Telegram updates or fail `/chat` while the API is cold. Use a paid/starter worker plan and an always-on API. **Check the host’s current free-tier limits** before relying on free compute.
+
+Language prefs default to a local SQLite file under `bot/data/` — ephemeral disks reset that file on redeploy (users fall back to Hindi until they pick again).
+
+See the root `README.md` Deploy section for the full checklist.
+
 ## Tests
 
 ```bash

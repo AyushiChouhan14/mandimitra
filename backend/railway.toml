@@ -1,0 +1,16 @@
+# Optional Railway hints for the API service.
+# Create three services manually (web, cron, worker) in Southeast Asia (Singapore).
+# Set Root Directory / start commands in the Railway dashboard:
+#   API:     root backend/  →  uvicorn app.main:app --host 0.0.0.0 --port $PORT
+#   Ingest:  root backend/  →  python scripts/ingest.py  + Cron Schedule 30 13 * * *
+#   Telegram: root bot/     →  python -m app
+# Enter secrets only in Railway Variables — never commit them.
+
+[build]
+builder = "NIXPACKS"
+buildCommand = "pip install -r requirements.txt"
+
+[deploy]
+startCommand = "uvicorn app.main:app --host 0.0.0.0 --port $PORT"
+healthcheckPath = "/health"
+restartPolicyType = "ON_FAILURE"

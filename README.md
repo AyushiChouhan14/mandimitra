@@ -246,11 +246,11 @@ rm ~/Library/LaunchAgents/com.mandimitra.ingest.plist
 
 If the Mac is **asleep** at 7 PM, launchd usually runs the job when it **wakes**. If the Mac is **fully powered off** at 7 PM, that day’s run is **missed** (launchd does not backfill missed calendar times after a cold boot in this setup).
 
-### GitHub Actions
+### GitHub Actions (manual only)
 
-The workflow `.github/workflows/daily-ingest.yml` is optional backup. It runs every day at 13:30 UTC (7:00 PM IST) and supports a manual run. Use it only if the runner can reach `data.gov.in`.
+The workflow `.github/workflows/daily-ingest.yml` is **manual-only** (`workflow_dispatch`). GitHub-hosted runners are often in the US and frequently cannot reach `data.gov.in`. Prefer the **Render Cron Job** (or Railway cron) in **Singapore**.
 
-Create repository secrets: Settings → Secrets and variables → Actions → New repository secret:
+Create repository secrets if you still want a manual Actions run: Settings → Secrets and variables → Actions → New repository secret:
 
 - `DATA_GOV_API_KEY`
 - `AGMARKNET_RESOURCE_ID`
@@ -261,3 +261,89 @@ Create repository secrets: Settings → Secrets and variables → Actions → Ne
 Manual run: Actions → Daily AGMARKNET ingestion → Run workflow.
 
 The job installs `backend/requirements.txt` with Python 3.11 and runs `python backend/scripts/ingest.py` from the repository root. Job and step timeouts are 60 minutes. Exit 0 for `"ok"`, `"ok_unverified"`, or `"partial"`; `"error"` exits 1.
+
+## Deploy (Render + Vercel + Neon)
+
+Do **not** paste secrets into chat or commit them. Enter values only in each host’s Environment settings.
+
+### Database (existing Neon Postgres)
+
+1. In the Neon console, copy the **pooled** connection string (`…-pooler…`, with `sslmode=require`).
+2. Set that as `DATABASE_URL` on the API, ingest cron, and (if used) GitHub Actions — same database everywhere.
+3. On first API start, `init_db()` runs `Base.metadata.create_all` and creates any missing tables, including `ingest_state_days`. No separate migration step is required for a new empty Neon database.
+4. Keep `SAMPLE_MODE=false` in production.
+
+### Backend (Render — recommended)
+
+Blueprint file: `render.yaml` (region **Singapore**, closest Render region to India).
+
+| Service | Type | Build | Start |
+| --- | --- | --- | --- |
+| `mandimitra-api` | Web | `pip install -r requirements.txt` (rootDir `backend`) | `uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
+| `mandimitra-ingest` | Cron `30 13 * * *` UTC (= 19:00 IST) | same | `python scripts/ingest.py` |
+| `mandimitra-telegram` | Background Worker | `pip install -r requirements.txt` (rootDir `bot`) | `python -m app` |
+
+**Health check:** `GET /health` → `{"status":"ok","sample_mode":false}` (Render path `/health`).
+
+**API / cron environment variables** (set in the dashboard; never commit):
+
+| Variable | Notes |
+| --- | --- |
+| `DATABASE_URL` | Neon pooled URL |
+| `DATA_GOV_API_KEY` | data.gov.in key |
+| `AGMARKNET_RESOURCE_ID` | Current daily resource: `9ef84268-d588-465a-a308-a864a43d0070` |
+| `LLM_API_KEY` | Gemini key (Ask + voice) |
+| `LLM_PROVIDER` | `gemini` (optional) |
+| `INGEST_STATES` | e.g. `Madhya Pradesh` |
+| `CORS_ORIGINS` | Local origins **plus** your Vercel URL, comma-separated |
+| `AGMARKNET_PAGE_SIZE` | optional, default `200` |
+| `AGMARKNET_TIMEOUT_SECONDS` | optional, default `300` |
+| `AGMARKNET_MAX_RETRIES` | optional, default `5` |
+| `SAMPLE_MODE` | must be `false` |
+
+**Telegram worker env:** `TELEGRAM_BOT_TOKEN`, `BACKEND_URL` (public API URL, no trailing slash), `LLM_API_KEY`.
+
+**Railway alternative:** create three services (web, cron-scheduled service, worker) in region **Southeast Asia (Singapore)** with the same build/start commands and env vars. Railway also has no India region; Singapore is closest.
+
+**Plans / sleep:** Render **free** web services sleep after idle traffic; Cron Jobs and Background Workers are **not** free. Use a paid/starter plan for the API if you need it always awake, and for the cron + Telegram worker. **Check Render’s (or Railway’s) current free-tier limits and pricing in their dashboards** before you rely on them — limits change.
+
+If the free web tier sleeps: the first request after idle is slow; Telegram `BACKEND_URL` calls may time out until the API wakes. Prefer a non-sleeping plan for production.
+
+### Frontend (Vercel)
+
+1. Import the Git repo → set **Root Directory** to `frontend`.
+2. Framework: Next.js (see `frontend/vercel.json`, region `sin1`).
+3. Env: `NEXT_PUBLIC_API_BASE_URL` = your Render/Railway API origin (e.g. `https://mandimitra-api.onrender.com`) — no trailing slash.
+4. Deploy, copy the `*.vercel.app` URL (and custom domain if any).
+5. Append that origin to the API’s `CORS_ORIGINS`, then redeploy/restart the API.
+
+### Numbered click checklist
+
+1. Neon → confirm pooled `DATABASE_URL` (do not paste it into chat).
+2. Render → New → Blueprint → connect repo → apply `render.yaml` **or** create Web + Cron + Worker manually (Singapore).
+3. Render → each service → Environment → set the variables in the table above (secrets only in the UI).
+4. Render → `mandimitra-api` → note the public URL; open `/health`.
+5. Vercel → Add New Project → repo → Root Directory `frontend` → set `NEXT_PUBLIC_API_BASE_URL` → Deploy.
+6. Copy the Vercel URL → Render API → add it to `CORS_ORIGINS` → save / redeploy API.
+7. Render → `mandimitra-telegram` → set `BACKEND_URL` to the API URL + `TELEGRAM_BOT_TOKEN` + `LLM_API_KEY` → deploy worker.
+8. Render → Cron `mandimitra-ingest` → confirm schedule `30 13 * * *` and env → Trigger one manual run if the UI allows.
+9. GitHub → Actions → confirm Daily AGMARKNET ingestion is manual-only (optional backup secrets only).
+
+### Smoke test
+
+1. `curl -sS https://YOUR-API-HOST/health` → `"status":"ok"`.
+2. Open the Vercel site → Home → pick a crop and mandi → confirm a price (and last-updated date) loads.
+3. Ask → ask a short price question in Hindi or English → expect a grounded answer (not a CORS or network error).
+4. Telegram → message your bot `/start`, then a price question → expect a reply (API must be awake).
+
+## Deployed links
+
+Fill these in after you deploy (do not put secrets here):
+
+| What | URL |
+| --- | --- |
+| Frontend (Vercel) | _TBD_ |
+| API (Render/Railway) | _TBD_ |
+| API health | _TBD_/health |
+| API docs | _TBD_/docs |
+| Telegram bot | _TBD_ (BotFather username) |

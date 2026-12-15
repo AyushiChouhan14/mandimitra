@@ -935,9 +935,10 @@ def test_empty_page_outcome_is_stored_when_the_message_column_is_missing(tmp_pat
     engine.dispose()
 
 
-def test_workflow_is_scheduled_and_uses_repository_secrets() -> None:
+def test_workflow_is_manual_only_and_uses_repository_secrets() -> None:
     text = _WORKFLOW.read_text()
-    assert 'cron: "30 13 * * *"' in text
+    # GitHub runners often cannot reach data.gov.in — schedule lives on Render/Railway.
+    assert "schedule:" not in text
     assert "workflow_dispatch" in text
     assert 'python-version: "3.11"' in text
     assert "cache: pip" in text

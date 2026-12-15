@@ -1,15 +1,13 @@
-# GitHub cron uses UTC. "30 13 * * *" is 13:30 UTC, which is 7:00 PM IST.
-# GitHub may start a scheduled run later than that time.
+# Manual-only AGMARKNET ingest (GitHub-hosted runners often cannot reach data.gov.in).
+# Prefer the Render/Railway cron job in Singapore (closest region to India).
 #
 # Required repository secrets (Settings → Secrets and variables → Actions):
 #   DATA_GOV_API_KEY, AGMARKNET_RESOURCE_ID, DATABASE_URL
-# DATABASE_URL must be hosted PostgreSQL (Neon/Supabase). A local SQLite file
-# on the runner is wiped when the job ends, so prices would not accumulate.
+# DATABASE_URL must be hosted PostgreSQL (Neon). A local SQLite file on the
+# runner is wiped when the job ends, so prices would not accumulate.
 name: Daily AGMARKNET ingestion
 
 "on":
-  schedule:
-    - cron: "30 13 * * *"
   workflow_dispatch:
 
 permissions:
@@ -27,6 +25,7 @@ jobs:
       DATA_GOV_API_KEY: ${{ secrets.DATA_GOV_API_KEY }}
       AGMARKNET_RESOURCE_ID: ${{ secrets.AGMARKNET_RESOURCE_ID }}
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      INGEST_STATES: ${{ vars.INGEST_STATES }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7

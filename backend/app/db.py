@@ -90,6 +90,11 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def init_db() -> None:
+    """Create missing tables (prices, mandis, ingest_runs, ingest_state_days, …).
+
+    Safe to call on every API/cron start. Uses ``create_all`` so new models such
+    as ``IngestStateDay`` appear automatically on first boot against Neon.
+    """
     from app import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)

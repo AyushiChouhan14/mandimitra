@@ -1,0 +1,93 @@
+# MandiMitra on Render (Blueprint).
+# Closest region to India: Singapore (Render has no Mumbai region).
+# Cron Jobs and Background Workers are NOT on the free tier — check Render’s
+# current pricing before you apply this Blueprint.
+#
+# Set secrets only in the Render Dashboard (Environment). Never commit them.
+# After Vercel gives you a frontend URL, add it to CORS_ORIGINS on the API service.
+
+services:
+  - type: web
+    name: mandimitra-api
+    runtime: python
+    plan: starter
+    region: singapore
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: SAMPLE_MODE
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: DATA_GOV_API_KEY
+        sync: false
+      - key: AGMARKNET_RESOURCE_ID
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: INGEST_STATES
+        value: Madhya Pradesh
+      - key: CORS_ORIGINS
+        sync: false
+      - key: AGMARKNET_PAGE_SIZE
+        value: "200"
+      - key: AGMARKNET_TIMEOUT_SECONDS
+        value: "300"
+      - key: AGMARKNET_MAX_RETRIES
+        value: "5"
+
+  - type: cron
+    name: mandimitra-ingest
+    runtime: python
+    plan: starter
+    region: singapore
+    rootDir: backend
+    # 13:30 UTC = 19:00 IST
+    schedule: "30 13 * * *"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python scripts/ingest.py
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: SAMPLE_MODE
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: DATA_GOV_API_KEY
+        sync: false
+      - key: AGMARKNET_RESOURCE_ID
+        sync: false
+      - key: INGEST_STATES
+        value: Madhya Pradesh
+      - key: AGMARKNET_PAGE_SIZE
+        value: "200"
+      - key: AGMARKNET_TIMEOUT_SECONDS
+        value: "300"
+      - key: AGMARKNET_MAX_RETRIES
+        value: "5"
+
+  - type: worker
+    name: mandimitra-telegram
+    runtime: python
+    plan: starter
+    region: singapore
+    rootDir: bot
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m app
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: BACKEND_URL
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_PROVIDER
+        value: gemini
