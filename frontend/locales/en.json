@@ -122,6 +122,8 @@
   "alertsLoadError": "Could not load alerts.",
   "alertsCreateError": "Could not save this alert.",
   "alertsDeleteError": "Could not delete this alert.",
+  "alertsAuthError": "Could not verify this browser for alerts. Refresh the page and try again.",
+  "alertsLimitError": "You already have the maximum number of active alerts. Delete one before adding another.",
   "alertsAboveShort": "above",
   "alertsBelowShort": "below",
   "navAria": "Main",

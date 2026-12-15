@@ -4,7 +4,7 @@ import datetime as dt
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Boolean, Date, DateTime, Float, Integer, JSON, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, Float, Index, Integer, JSON, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -111,9 +111,15 @@ class ChatLog(Base):
 
 
 class Alert(Base):
-    """Price alert: fire once when modal crosses target above or below."""
+    """Price alert: fire once when modal crosses target above or below.
+
+    ``owner_token`` scopes public CRUD to one browser/device. Legacy rows may
+    have NULL (pre-auth alerts); those stay in the DB but are invisible to
+    public alert routes. Ingest ``check_alerts`` still evaluates every active row.
+    """
 
     __tablename__ = "alerts"
+    __table_args__ = (Index("ix_alerts_owner_token", "owner_token"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     crop: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -121,6 +127,8 @@ class Alert(Base):
     target_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     # "above" | "below"
     direction: Mapped[str] = mapped_column(String(16), nullable=False)
+    # Device-scoped secret from X-Device-Token. Nullable for legacy rows only.
+    owner_token: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     triggered_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     triggered_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))

@@ -122,6 +122,8 @@
   "alertsLoadError": "अलर्ट लोड नहीं हो सके।",
   "alertsCreateError": "यह अलर्ट सेव नहीं हो सका।",
   "alertsDeleteError": "यह अलर्ट हट नहीं सका।",
+  "alertsAuthError": "इस ब्राउज़र के लिए अलर्ट सत्यापित नहीं हो सके। पेज रिफ़्रेश करके फिर कोशिश करें।",
+  "alertsLimitError": "आपके सक्रिय अलर्ट की सीमा पूरी हो चुकी है। नया जोड़ने से पहले एक हटाएँ।",
   "alertsAboveShort": "ऊपर",
   "alertsBelowShort": "नीचे",
   "navAria": "मुख्य मेनू",

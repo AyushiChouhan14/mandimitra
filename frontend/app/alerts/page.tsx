@@ -37,6 +37,23 @@ type HintState =
   | { status: "ready"; price: number }
   | { status: "error"; message: string };
 
+function alertApiMessage(
+  error: unknown,
+  fallback: string,
+  messages: { auth: string; limit: string },
+): string {
+  if (!(error instanceof ApiError)) {
+    return fallback;
+  }
+  if (error.status === 401) {
+    return messages.auth;
+  }
+  if (error.status === 429) {
+    return messages.limit;
+  }
+  return error.message || fallback;
+}
+
 export default function AlertsPage() {
   const { copy } = useLanguage();
   const [lists, setLists] = useState<ListsState>({ status: "loading" });
@@ -50,6 +67,14 @@ export default function AlertsPage() {
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
 
+  const alertErrorCopy = useMemo(
+    () => ({
+      auth: copy.alertsAuthError,
+      limit: copy.alertsLimitError,
+    }),
+    [copy.alertsAuthError, copy.alertsLimitError],
+  );
+
   const loadAlerts = useCallback(async () => {
     setAlerts({ status: "loading" });
     try {
@@ -62,11 +87,10 @@ export default function AlertsPage() {
     } catch (error) {
       setAlerts({
         status: "error",
-        message:
-          error instanceof ApiError ? error.message : copy.alertsLoadError,
+        message: alertApiMessage(error, copy.alertsLoadError, alertErrorCopy),
       });
     }
-  }, [copy.alertsLoadError]);
+  }, [alertErrorCopy, copy.alertsLoadError]);
 
   useEffect(() => {
     let cancelled = false;
@@ -187,9 +211,7 @@ export default function AlertsPage() {
       setTarget("");
       await loadAlerts();
     } catch (error) {
-      setFormError(
-        error instanceof ApiError ? error.message : copy.alertsCreateError,
-      );
+      setFormError(alertApiMessage(error, copy.alertsCreateError, alertErrorCopy));
     } finally {
       setSaving(false);
     }
@@ -202,9 +224,7 @@ export default function AlertsPage() {
       await deleteAlert(id);
       await loadAlerts();
     } catch (error) {
-      setFormError(
-        error instanceof ApiError ? error.message : copy.alertsDeleteError,
-      );
+      setFormError(alertApiMessage(error, copy.alertsDeleteError, alertErrorCopy));
     } finally {
       setDeletingId(null);
     }

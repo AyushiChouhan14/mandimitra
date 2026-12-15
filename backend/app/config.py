@@ -65,6 +65,8 @@ class Settings(BaseSettings):
     llm_model: str = "gemini-3.8-flash"
     # Optional one-shot backup if the primary model keeps returning 503/429.
     llm_fallback_model: str = ""
+    # Max active (untriggered) alerts per X-Device-Token. Override with ALERTS_MAX_PER_DEVICE.
+    alerts_max_per_device: int = Field(default=20, validation_alias="ALERTS_MAX_PER_DEVICE")
 
     @field_validator("sample_mode", mode="before")
     @classmethod

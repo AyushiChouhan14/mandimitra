@@ -99,6 +99,43 @@ def init_db() -> None:
 
     Base.metadata.create_all(bind=engine)
     _ensure_prices_is_sample_column()
+    _ensure_alerts_owner_token_column()
+
+
+def _ensure_alerts_owner_token_column() -> None:
+    """Add alerts.owner_token (+ index) on DBs created before device-scoped alerts.
+
+    Additive only: existing rows keep their data with ``owner_token`` NULL.
+    Never drops or recreates the alerts table.
+    """
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(engine)
+    if "alerts" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("alerts")}
+    dialect = engine.dialect.name
+    with engine.begin() as connection:
+        if "owner_token" not in columns:
+            # Nullable so legacy Almond / pre-auth rows remain valid untouched.
+            if dialect == "sqlite":
+                connection.execute(
+                    text("ALTER TABLE alerts ADD COLUMN owner_token VARCHAR(128)")
+                )
+            else:
+                connection.execute(
+                    text(
+                        "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS "
+                        "owner_token VARCHAR(128)"
+                    )
+                )
+        # Index may be missing even when the column was added manually.
+        connection.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_alerts_owner_token "
+                "ON alerts (owner_token)"
+            )
+        )
 
 
 def _ensure_prices_is_sample_column() -> None:

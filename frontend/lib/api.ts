@@ -1,5 +1,7 @@
 /** Browser client for the FastAPI price API. Never invents prices. */
 
+import { getOrCreateDeviceToken } from "@/lib/deviceToken";
+
 export type MandiItem = {
   mandi: string;
   state: string;
@@ -106,7 +108,16 @@ async function parseApiError(response: Response, href: string): Promise<ApiError
   return new ApiError(detail, response.status);
 }
 
-async function getJson<T>(path: string, query?: Record<string, string>): Promise<T> {
+/** Optional extra headers (e.g. X-Device-Token for alerts only). */
+type RequestExtras = {
+  headers?: Record<string, string>;
+};
+
+async function getJson<T>(
+  path: string,
+  query?: Record<string, string>,
+  extras?: RequestExtras,
+): Promise<T> {
   const url = new URL(path, `${apiBaseUrl()}/`);
   if (query) {
     for (const [key, value] of Object.entries(query)) {
@@ -118,7 +129,10 @@ async function getJson<T>(path: string, query?: Record<string, string>): Promise
   let response: Response;
   try {
     response = await fetch(href, {
-      headers: { Accept: "application/json" },
+      headers: {
+        Accept: "application/json",
+        ...extras?.headers,
+      },
       cache: "no-store",
     });
   } catch {
@@ -135,7 +149,11 @@ async function getJson<T>(path: string, query?: Record<string, string>): Promise
   return (await response.json()) as T;
 }
 
-async function postJson<T>(path: string, body: Record<string, unknown>): Promise<T> {
+async function postJson<T>(
+  path: string,
+  body: Record<string, unknown>,
+  extras?: RequestExtras,
+): Promise<T> {
   const href = new URL(path, `${apiBaseUrl()}/`).toString();
 
   let response: Response;
@@ -145,6 +163,7 @@ async function postJson<T>(path: string, body: Record<string, unknown>): Promise
       headers: {
         Accept: "application/json",
         "Content-Type": "application/json",
+        ...extras?.headers,
       },
       body: JSON.stringify(body),
       cache: "no-store",
@@ -163,14 +182,17 @@ async function postJson<T>(path: string, body: Record<string, unknown>): Promise
   return (await response.json()) as T;
 }
 
-async function deleteJson(path: string): Promise<void> {
+async function deleteJson(path: string, extras?: RequestExtras): Promise<void> {
   const href = new URL(path, `${apiBaseUrl()}/`).toString();
 
   let response: Response;
   try {
     response = await fetch(href, {
       method: "DELETE",
-      headers: { Accept: "application/json" },
+      headers: {
+        Accept: "application/json",
+        ...extras?.headers,
+      },
       cache: "no-store",
     });
   } catch {
@@ -183,6 +205,18 @@ async function deleteJson(path: string): Promise<void> {
   if (!response.ok) {
     throw await parseApiError(response, href);
   }
+}
+
+/** Header required by secured alert routes. Never attach to other endpoints. */
+function deviceTokenHeaders(): Record<string, string> {
+  const token = getOrCreateDeviceToken();
+  if (!token) {
+    throw new ApiError(
+      "Alerts need a browser device token. Open this page in a browser and try again.",
+      401,
+    );
+  }
+  return { "X-Device-Token": token };
 }
 
 export function fetchCrops() {
@@ -221,7 +255,9 @@ export type AlertListResponse = {
 };
 
 export function fetchAlerts() {
-  return getJson<AlertListResponse>("/alerts");
+  return getJson<AlertListResponse>("/alerts", undefined, {
+    headers: deviceTokenHeaders(),
+  });
 }
 
 export function createAlert(body: {
@@ -230,11 +266,15 @@ export function createAlert(body: {
   target_price: number;
   direction: AlertDirection;
 }) {
-  return postJson<AlertItem>("/alerts", body);
+  return postJson<AlertItem>("/alerts", body, {
+    headers: deviceTokenHeaders(),
+  });
 }
 
 export function deleteAlert(alertId: number) {
-  return deleteJson(`/alerts/${alertId}`);
+  return deleteJson(`/alerts/${alertId}`, {
+    headers: deviceTokenHeaders(),
+  });
 }
 
 export function fetchPriceHistory(crop: string, mandi: string, days = 30) {

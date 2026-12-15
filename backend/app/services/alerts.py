@@ -5,9 +5,10 @@ from __future__ import annotations
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models import Alert, Price
 from app.schemas import AlertItem
 from app.services.prices import is_price_stale, latest_price
@@ -19,6 +20,17 @@ class AlertValidationError(ValueError):
     """Raised when create-alert input fails validation."""
 
 
+class AlertLimitError(Exception):
+    """Raised when a device already has the maximum number of active alerts."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        super().__init__(
+            f"Too many active alerts for this device (maximum {limit}). "
+            "Delete one before creating another."
+        )
+
+
 def create_alert(
     db: Session,
     *,
@@ -26,11 +38,16 @@ def create_alert(
     mandi: str,
     target_price: float,
     direction: str,
+    owner_token: str,
 ) -> Alert:
     crop_name = crop.strip()
     mandi_name = mandi.strip()
     direction_key = direction.strip().casefold()
+    token = owner_token.strip()
 
+    if not token:
+        # Routes should already 401; keep the service strict if called directly.
+        raise AlertValidationError("owner_token must not be empty.")
     if not crop_name:
         raise AlertValidationError("crop must not be empty.")
     if not mandi_name:
@@ -44,6 +61,11 @@ def create_alert(
     if not _mandi_exists(db, mandi_name):
         raise AlertValidationError(f"No stored mandi matching '{mandi_name}'.")
 
+    limit = get_settings().alerts_max_per_device
+    active_count = _active_alert_count(db, token)
+    if active_count >= limit:
+        raise AlertLimitError(limit)
+
     # Prefer the exact stored spelling used on price rows.
     resolved_crop = _resolve_crop_name(db, crop_name) or crop_name
     resolved_mandi = _resolve_mandi_name(db, mandi_name) or mandi_name
@@ -53,6 +75,7 @@ def create_alert(
         mandi=resolved_mandi,
         target_price=Decimal(str(round(float(target_price), 2))),
         direction=direction_key,
+        owner_token=token,
         created_at=dt.datetime.now(dt.timezone.utc),
         triggered_at=None,
         triggered_price=None,
@@ -64,8 +87,16 @@ def create_alert(
     return row
 
 
-def list_alerts(db: Session) -> tuple[list[AlertItem], list[AlertItem]]:
-    rows = db.scalars(select(Alert).order_by(Alert.created_at.desc())).all()
+def list_alerts(db: Session, *, owner_token: str) -> tuple[list[AlertItem], list[AlertItem]]:
+    """List alerts for one device only.
+
+    Legacy rows with ``owner_token IS NULL`` are never returned on public routes.
+    """
+    rows = db.scalars(
+        select(Alert)
+        .where(Alert.owner_token == owner_token)
+        .order_by(Alert.created_at.desc())
+    ).all()
     active: list[AlertItem] = []
     triggered: list[AlertItem] = []
     for row in rows:
@@ -77,9 +108,14 @@ def list_alerts(db: Session) -> tuple[list[AlertItem], list[AlertItem]]:
     return active, triggered
 
 
-def delete_alert(db: Session, alert_id: int) -> bool:
+def delete_alert(db: Session, alert_id: int, *, owner_token: str) -> bool:
+    """Delete an alert only when it belongs to ``owner_token``.
+
+    Returns False for missing ids, other devices' alerts, and legacy NULL-owner
+    rows — callers map that to HTTP 404 without leaking which case it was.
+    """
     row = db.get(Alert, alert_id)
-    if row is None:
+    if row is None or row.owner_token is None or row.owner_token != owner_token:
         return False
     db.delete(row)
     db.commit()
@@ -90,6 +126,7 @@ def check_alerts(db: Session, *, today: dt.date | None = None) -> int:
     """Mark active alerts triggered when the latest usable modal crosses the target.
 
     Skips missing prices, sample rows (``is_sample``), and stale prices (``is_stale``).
+    Evaluates every active alert regardless of ``owner_token`` (ingest / internal).
     Returns how many alerts were newly triggered.
     """
     active = db.scalars(select(Alert).where(Alert.triggered_at.is_(None))).all()
@@ -117,6 +154,20 @@ def check_alerts(db: Session, *, today: dt.date | None = None) -> int:
     if count:
         db.commit()
     return count
+
+
+def _active_alert_count(db: Session, owner_token: str) -> int:
+    return int(
+        db.scalar(
+            select(func.count())
+            .select_from(Alert)
+            .where(
+                Alert.owner_token == owner_token,
+                Alert.triggered_at.is_(None),
+            )
+        )
+        or 0
+    )
 
 
 def _to_item(row: Alert) -> AlertItem:
