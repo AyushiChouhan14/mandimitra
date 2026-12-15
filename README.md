@@ -54,6 +54,8 @@ uvicorn app.main:app --reload
 
 Open http://127.0.0.1:8000/docs for the interactive API. The health check is http://127.0.0.1:8000/health (`sample_mode` is included when `SAMPLE_MODE=true`).
 
+`POST /chat` is rate-limited (10 requests/minute per client IP, plus a global 60/minute cap). Behind Render, the client key is the **last** `X-Forwarded-For` hop (appended by the trusted proxy); spoofed left-hand values are ignored. If the header is missing, the direct socket peer is used. Identical questions are cached for 5 minutes (same message, language, and latest market data date). On Gemini HTTP 429 the primary model is retried once, then `LLM_FALLBACK_MODEL`. If both fail, the API returns a friendly busy message in the user’s language. Logs include status code and model name only — never API keys.
+
 Local development uses SQLite at `backend/mandimitra.db` when `DATABASE_URL` is empty. A PostgreSQL `DATABASE_URL` selects the hosted database instead. Tables are created when the API starts. Changing `DATABASE_URL` does not copy rows out of the SQLite file.
 
 `SAMPLE_MODE=true` forces `backend/sample.db` and shows a **SAMPLE DATA** banner in the frontend. The API refuses to start if `SAMPLE_MODE` is on while `DATABASE_URL` still points at live Postgres. Seed fake practice rows with:

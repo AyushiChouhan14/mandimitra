@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.agent.prompt import language_instruction
 from app.agent.provider import (
     BUSY_MESSAGE,
+    BUSY_MESSAGE_HI,
     ChatMessage,
     GeminiProvider,
     LLMBusyError,
@@ -20,6 +21,14 @@ from app.agent.provider import (
     LLMTurn,
     ToolCall,
     ToolSpec,
+    busy_message,
+)
+from app.services.chat_protection import (
+    chat_global_rate_limiter,
+    chat_rate_limiter,
+    chat_response_cache,
+    client_ip,
+    reset_chat_limits,
 )
 from app.agent.runner import normalize_ui_language, run_chat
 from app.agent.tools import TOOL_SPECS, tool_get_price, tool_get_signal, tool_get_trend
@@ -100,9 +109,13 @@ def client(session: Session) -> Generator[TestClient, None, None]:
             db.close()
 
     app.dependency_overrides[get_db] = override_db
+    reset_chat_limits()
+    chat_response_cache.reset()
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()
+    reset_chat_limits()
+    chat_response_cache.reset()
 
 
 def _seed_price(session: Session) -> None:
@@ -556,7 +569,7 @@ def test_gemini_retries_503_then_succeeds() -> None:
     assert sleeps == [1.0, 2.0]
 
 
-def test_gemini_retries_429_then_raises_busy() -> None:
+def test_gemini_retries_429_once_then_raises_busy() -> None:
     sleeps: list[float] = []
     attempts = {"n": 0}
 
@@ -565,10 +578,37 @@ def test_gemini_retries_429_then_raises_busy() -> None:
         raise _http_error("429 RESOURCE_EXHAUSTED rate limit", 429)
 
     provider = _provider(generate=generate, sleeps=sleeps)
-    with pytest.raises(LLMBusyError, match="busy right now"):
+    with pytest.raises(LLMBusyError, match="assistant is busy"):
         _complete(provider)
-    assert attempts["n"] == 3
-    assert sleeps == [1.0, 2.0]
+    # Primary: initial call + one retry. No fallback configured.
+    assert attempts["n"] == 2
+    assert sleeps == [1.0]
+
+
+def test_gemini_429_retries_once_then_uses_fallback() -> None:
+    sleeps: list[float] = []
+    models: list[str] = []
+
+    def generate(*, model: str, **_kwargs: object) -> _FakeResponse:
+        models.append(model)
+        if model == "gemini-3.8-flash":
+            raise _http_error("429 RESOURCE_EXHAUSTED rate limit", 429)
+        return _FakeResponse()
+
+    turn = _complete(
+        _provider(
+            generate=generate,
+            fallback_model="gemini-3.7-flash",
+            sleeps=sleeps,
+        )
+    )
+    assert turn.text == "ok"
+    assert models == [
+        "gemini-3.8-flash",
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
+    ]
+    assert sleeps == [1.0, 4.0]
 
 
 def test_gemini_does_not_retry_404() -> None:
@@ -630,11 +670,170 @@ def test_chat_route_returns_friendly_503_when_busy(
         raise LLMBusyError(BUSY_MESSAGE)
 
     monkeypatch.setattr("app.routes.chat.run_chat", boom)
-    response = client.post("/chat", json={"message": "Soybean ka bhav?"})
+    response = client.post("/chat", json={"message": "Soybean ka bhav?", "language": "en"})
     assert response.status_code == 503
-    assert response.json()["detail"] == BUSY_MESSAGE
+    assert response.json()["detail"] == busy_message("en")
     assert "google" not in response.json()["detail"].casefold()
     assert "429" not in response.json()["detail"]
+    assert "gemini" not in response.json()["detail"].casefold()
+
+    hi = client.post("/chat", json={"message": "सोयाबीन भाव?", "language": "hi"})
+    assert hi.status_code == 503
+    assert hi.json()["detail"] == BUSY_MESSAGE_HI
+
+
+def test_chat_route_rate_limits_by_trusted_forwarded_ip(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = {"n": 0}
+
+    def fake_run(*_args: object, **_kwargs: object):
+        from app.agent.runner import ChatResult
+
+        calls["n"] += 1
+        return ChatResult(answer="ok", tool_calls=[], log_id=1, language="en")
+
+    monkeypatch.setattr("app.routes.chat.run_chat", fake_run)
+    # Last hop is what the trusted proxy appended.
+    headers = {"X-Forwarded-For": "203.0.113.9, 10.0.0.1"}
+    for _ in range(10):
+        ok = client.post(
+            "/chat",
+            json={"message": f"q-{_}", "language": "en"},
+            headers=headers,
+        )
+        assert ok.status_code == 200
+    blocked = client.post(
+        "/chat",
+        json={"message": "one more", "language": "en"},
+        headers=headers,
+    )
+    assert blocked.status_code == 429
+    assert "minute" in blocked.json()["detail"].casefold()
+    assert calls["n"] == 10
+
+    other = client.post(
+        "/chat",
+        json={"message": "other ip", "language": "en"},
+        headers={"X-Forwarded-For": "198.51.100.2"},
+    )
+    assert other.status_code == 200
+
+
+def test_chat_rate_limit_ignores_client_spoofed_x_forwarded_for(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing the leftmost (client-controlled) hop must not open a new bucket."""
+    from starlette.requests import Request
+
+    calls = {"n": 0}
+
+    def fake_run(*_args: object, **_kwargs: object):
+        from app.agent.runner import ChatResult
+
+        calls["n"] += 1
+        return ChatResult(answer="ok", tool_calls=[], log_id=1, language="en")
+
+    monkeypatch.setattr("app.routes.chat.run_chat", fake_run)
+
+    # Simulate Render appending the real peer as the last entry.
+    trusted_peer = "203.0.113.50"
+    for index in range(10):
+        spoofed = f"198.51.100.{index}"
+        response = client.post(
+            "/chat",
+            json={"message": f"spoof-{index}", "language": "en"},
+            headers={"X-Forwarded-For": f"{spoofed}, {trusted_peer}"},
+        )
+        assert response.status_code == 200, response.text
+
+    # Same trusted last hop, new fake leftmost — still limited.
+    blocked = client.post(
+        "/chat",
+        json={"message": "spoof-bypass", "language": "en"},
+        headers={"X-Forwarded-For": f"8.8.8.8, {trusted_peer}"},
+    )
+    assert blocked.status_code == 429
+    assert calls["n"] == 10
+
+    # client_ip must prefer the last hop, not the spoofed first.
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "path": "/chat",
+        "raw_path": b"/chat",
+        "root_path": "",
+        "scheme": "http",
+        "query_string": b"",
+        "headers": [(b"x-forwarded-for", f"1.2.3.4, {trusted_peer}".encode())],
+        "client": ("127.0.0.1", 12345),
+        "server": ("test", 80),
+    }
+    assert client_ip(Request(scope)) == trusted_peer
+
+
+def test_chat_global_rate_limit_caps_all_clients(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = {"n": 0}
+
+    def fake_run(*_args: object, **_kwargs: object):
+        from app.agent.runner import ChatResult
+
+        calls["n"] += 1
+        return ChatResult(answer="ok", tool_calls=[], log_id=1, language="en")
+
+    monkeypatch.setattr("app.routes.chat.run_chat", fake_run)
+    # Raise per-IP limit so only the global cap binds.
+    monkeypatch.setattr(chat_rate_limiter, "_limit", 10_000)
+    monkeypatch.setattr(chat_global_rate_limiter, "_limit", 5)
+
+    for index in range(5):
+        response = client.post(
+            "/chat",
+            json={"message": f"global-{index}", "language": "en"},
+            headers={"X-Forwarded-For": f"203.0.113.{index}"},
+        )
+        assert response.status_code == 200
+    blocked = client.post(
+        "/chat",
+        json={"message": "global-over", "language": "en"},
+        headers={"X-Forwarded-For": "198.51.100.99"},
+    )
+    assert blocked.status_code == 429
+    assert calls["n"] == 5
+
+
+def test_chat_route_caches_identical_questions(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = {"n": 0}
+
+    def fake_run(*_args: object, **_kwargs: object):
+        from app.agent.runner import ChatResult
+
+        calls["n"] += 1
+        return ChatResult(answer=f"answer-{calls['n']}", tool_calls=[], log_id=calls["n"], language="en")
+
+    monkeypatch.setattr("app.routes.chat.run_chat", fake_run)
+    payload = {"message": "Wheat price Indore?", "language": "en"}
+    first = client.post("/chat", json=payload)
+    second = client.post("/chat", json=payload)
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json()["answer"] == second.json()["answer"] == "answer-1"
+    assert calls["n"] == 1
+
+    different = client.post("/chat", json={"message": "Wheat price Indore?", "language": "hi"})
+    assert different.status_code == 200
+    assert different.json()["answer"] == "answer-2"
+    assert calls["n"] == 2
 
 
 def test_thought_signature_preserved_on_follow_up_request() -> None:

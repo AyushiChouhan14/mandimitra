@@ -14,10 +14,21 @@ from app.config import get_settings
 # Google retires model ids periodically; override with LLM_MODEL when needed.
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 MAX_ATTEMPTS = 3
+# On HTTP 429: one retry of the same model, then LLM_FALLBACK_MODEL (if set).
+MAX_429_RETRIES = 1
 BACKOFF_SECONDS = (1.0, 2.0, 4.0)
-BUSY_MESSAGE = "The AI service is busy right now, please try again in a minute"
+BUSY_MESSAGE = "The assistant is busy, try again in a minute."
+BUSY_MESSAGE_HI = "सहायक व्यस्त है, एक मिनट बाद फिर कोशिश करें।"
 
 _logger = logging.getLogger("mandimitra.llm")
+
+
+def busy_message(language: str | None = "en") -> str:
+    """User-facing busy copy; never includes status codes or model ids."""
+    code = (language or "en").strip().casefold()
+    if code.startswith("hi"):
+        return BUSY_MESSAGE_HI
+    return BUSY_MESSAGE
 
 
 class LLMError(Exception):
@@ -152,7 +163,10 @@ class GeminiProvider:
             )
 
         last_retryable: BaseException | None = None
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        retries_429 = 0
+        attempt = 0
+        while attempt < MAX_ATTEMPTS:
+            attempt += 1
             try:
                 response = call_model(self._model)
                 return _turn_from_response(response)
@@ -165,12 +179,33 @@ class GeminiProvider:
                     raise mapped from exc
 
                 last_retryable = exc
+                status = _http_status(exc)
+                label = _error_label(exc)
+                if status == 429:
+                    if retries_429 >= MAX_429_RETRIES:
+                        _logger.warning(
+                            "Gemini %s on model=%s; primary 429 retries exhausted",
+                            label,
+                            self._model,
+                        )
+                        break
+                    retries_429 += 1
+                    delay = BACKOFF_SECONDS[0] + self._jitter()
+                    _logger.warning(
+                        "Gemini %s on model=%s; retrying same model once in %.2fs",
+                        label,
+                        self._model,
+                        delay,
+                    )
+                    self._sleep(delay)
+                    continue
+
                 if attempt >= MAX_ATTEMPTS:
                     break
-                delay = BACKOFF_SECONDS[attempt - 1] + self._jitter()
+                delay = BACKOFF_SECONDS[min(attempt - 1, len(BACKOFF_SECONDS) - 1)] + self._jitter()
                 _logger.warning(
                     "Gemini %s on model=%s (attempt %s/%s); retrying in %.2fs",
-                    _error_label(exc),
+                    label,
                     self._model,
                     attempt,
                     MAX_ATTEMPTS,
@@ -179,9 +214,9 @@ class GeminiProvider:
                 self._sleep(delay)
 
         if self._fallback_model:
-            delay = BACKOFF_SECONDS[2] + self._jitter()
+            delay = BACKOFF_SECONDS[min(2, len(BACKOFF_SECONDS) - 1)] + self._jitter()
             _logger.warning(
-                "Gemini primary model=%s exhausted retries; "
+                "Gemini primary model=%s exhausted; "
                 "waiting %.2fs then trying fallback model=%s once",
                 self._model,
                 delay,
