@@ -1,0 +1,430 @@
+"""Agent tools and POST /chat (with a fake LLM provider)."""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Generator
+from decimal import Decimal
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.agent.provider import (
+    BUSY_MESSAGE,
+    ChatMessage,
+    GeminiProvider,
+    LLMBusyError,
+    LLMError,
+    LLMTurn,
+    ToolCall,
+    ToolSpec,
+)
+from app.agent.runner import run_chat
+from app.agent.tools import tool_get_price, tool_get_trend
+from app.db import get_db
+from app.main import app
+from app.models import ChatLog, Price
+
+
+class _FakeResponse:
+    function_calls = None
+    text = "ok"
+
+
+def _http_error(message: str, code: int) -> Exception:
+    err = Exception(message)
+    err.code = code  # type: ignore[attr-defined]
+    return err
+
+
+def _provider(
+    *,
+    generate,
+    fallback_model: str | None = None,
+    sleeps: list[float] | None = None,
+) -> GeminiProvider:
+    return GeminiProvider(
+        api_key="test-key",
+        model="gemini-3.8-flash",
+        fallback_model=fallback_model,
+        sleep=(sleeps.append if sleeps is not None else lambda _delay: None),
+        jitter=lambda: 0.0,
+        generate=generate,
+    )
+
+
+def _complete(provider: GeminiProvider) -> LLMTurn:
+    return provider.complete(
+        system="You are MandiMitra.",
+        messages=[ChatMessage(role="user", content="hello")],
+        tools=[],
+    )
+
+
+class ScriptedProvider:
+    """Returns scripted turns for deterministic chat tests."""
+
+    def __init__(self, turns: list[LLMTurn]) -> None:
+        self._turns = list(turns)
+        self.calls = 0
+
+    def complete(
+        self,
+        *,
+        system: str,
+        messages: list[ChatMessage],
+        tools: list[ToolSpec],
+    ) -> LLMTurn:
+        assert system
+        assert tools
+        assert messages
+        if self.calls >= len(self._turns):
+            return LLMTurn(text="Fallback answer.", tool_calls=[])
+        turn = self._turns[self.calls]
+        self.calls += 1
+        return turn
+
+
+@pytest.fixture
+def client(session: Session) -> Generator[TestClient, None, None]:
+    bind = session.get_bind()
+    factory = sessionmaker(bind=bind, autoflush=False)
+
+    def override_db() -> Generator[Session, None, None]:
+        db = factory()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_db
+    with TestClient(app) as test_client:
+        yield test_client
+    app.dependency_overrides.clear()
+
+
+def _seed_price(session: Session) -> None:
+    session.add(
+        Price(
+            date=dt.date.today() - dt.timedelta(days=1),
+            state="Madhya Pradesh",
+            district="Bhopal",
+            market="Bhopal",
+            commodity="Soyabean",
+            variety="Yellow",
+            min_price=Decimal("4200.00"),
+            max_price=Decimal("4500.00"),
+            modal_price=Decimal("4350.00"),
+            arrival_tonnes=Decimal("20.000"),
+        )
+    )
+    session.add(
+        Price(
+            date=dt.date.today() - dt.timedelta(days=8),
+            state="Madhya Pradesh",
+            district="Bhopal",
+            market="Bhopal",
+            commodity="Soyabean",
+            variety="Yellow",
+            min_price=Decimal("4000.00"),
+            max_price=Decimal("4300.00"),
+            modal_price=Decimal("4100.00"),
+            arrival_tonnes=Decimal("18.000"),
+        )
+    )
+    session.commit()
+
+
+def test_get_price_tool_returns_stored_modal(session: Session) -> None:
+    _seed_price(session)
+    result = tool_get_price(session, crop="soybean", mandi="bhopal")
+    assert result["ok"] is True
+    assert result["crop"] == "Soyabean"
+    assert result["mandi"] == "Bhopal"
+    assert result["modal_price"] == 4350.0
+    assert result["unit"] == "INR per quintal"
+
+
+def test_get_trend_tool_reports_change(session: Session) -> None:
+    _seed_price(session)
+    result = tool_get_trend(session, crop="Soyabean", mandi="Bhopal", days=30)
+    assert result["ok"] is True
+    assert result["first_modal"] == 4100.0
+    assert result["last_modal"] == 4350.0
+    assert result["change_rupees"] == 250.0
+
+
+def test_run_chat_logs_question_and_tool_calls(session: Session) -> None:
+    _seed_price(session)
+    provider = ScriptedProvider(
+        [
+            LLMTurn(
+                text=None,
+                tool_calls=[
+                    ToolCall(
+                        id="1",
+                        name="get_price",
+                        arguments={"crop": "Soyabean", "mandi": "Bhopal"},
+                    )
+                ],
+            ),
+            LLMTurn(
+                text="Bhopal mein Soyabean ka modal bhav 4350 rupaye prati quintal hai.",
+                tool_calls=[],
+            ),
+        ]
+    )
+    result = run_chat(
+        session,
+        "Soybean ka bhav Bhopal mein?",
+        provider=provider,
+    )
+    assert "4350" in result.answer
+    assert len(result.tool_calls) == 1
+    assert result.tool_calls[0].name == "get_price"
+    assert result.log_id is not None
+
+    row = session.get(ChatLog, result.log_id)
+    assert row is not None
+    assert row.question == "Soybean ka bhav Bhopal mein?"
+    assert len(row.tool_calls) == 1
+    assert row.tool_calls[0]["name"] == "get_price"
+
+
+def test_chat_route_with_fake_provider(
+    session: Session,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_price(session)
+    provider = ScriptedProvider(
+        [
+            LLMTurn(
+                text=None,
+                tool_calls=[
+                    ToolCall(
+                        id="1",
+                        name="get_price",
+                        arguments={"crop": "Soyabean", "mandi": "Bhopal"},
+                    )
+                ],
+            ),
+            LLMTurn(text="Modal price is 4350.", tool_calls=[]),
+        ]
+    )
+    monkeypatch.setattr("app.routes.chat.run_chat", lambda db, message, locale_hint=None: run_chat(
+        db, message, provider=provider, locale_hint=locale_hint
+    ))
+
+    response = client.post("/chat", json={"message": "Soybean ka bhav Bhopal mein?"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["answer"] == "Modal price is 4350."
+    assert body["tools_used"][0]["name"] == "get_price"
+    assert body["log_id"] is not None
+
+
+def test_gemini_retries_503_then_succeeds() -> None:
+    sleeps: list[float] = []
+    attempts = {"n": 0}
+
+    def generate(**_kwargs: object) -> _FakeResponse:
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            raise _http_error("503 UNAVAILABLE high demand", 503)
+        return _FakeResponse()
+
+    turn = _complete(_provider(generate=generate, sleeps=sleeps))
+    assert turn.text == "ok"
+    assert attempts["n"] == 3
+    assert sleeps == [1.0, 2.0]
+
+
+def test_gemini_retries_429_then_raises_busy() -> None:
+    sleeps: list[float] = []
+    attempts = {"n": 0}
+
+    def generate(**_kwargs: object) -> _FakeResponse:
+        attempts["n"] += 1
+        raise _http_error("429 RESOURCE_EXHAUSTED rate limit", 429)
+
+    provider = _provider(generate=generate, sleeps=sleeps)
+    with pytest.raises(LLMBusyError, match="busy right now"):
+        _complete(provider)
+    assert attempts["n"] == 3
+    assert sleeps == [1.0, 2.0]
+
+
+def test_gemini_does_not_retry_404() -> None:
+    attempts = {"n": 0}
+
+    def generate(**_kwargs: object) -> _FakeResponse:
+        attempts["n"] += 1
+        raise _http_error("404 models/gemini-old-flash is not found", 404)
+
+    with pytest.raises(LLMError, match="was not found"):
+        _complete(_provider(generate=generate, sleeps=[]))
+    assert attempts["n"] == 1
+
+
+def test_gemini_does_not_retry_400() -> None:
+    attempts = {"n": 0}
+
+    def generate(**_kwargs: object) -> _FakeResponse:
+        attempts["n"] += 1
+        raise _http_error("400 INVALID_ARGUMENT bad request", 400)
+
+    with pytest.raises(LLMError, match="Gemini request failed"):
+        _complete(_provider(generate=generate, sleeps=[]))
+    assert attempts["n"] == 1
+
+
+def test_gemini_uses_fallback_model_after_primary_retries() -> None:
+    sleeps: list[float] = []
+    models: list[str] = []
+
+    def generate(*, model: str, **_kwargs: object) -> _FakeResponse:
+        models.append(model)
+        if model == "gemini-3.8-flash":
+            raise _http_error("503 UNAVAILABLE", 503)
+        return _FakeResponse()
+
+    turn = _complete(
+        _provider(
+            generate=generate,
+            fallback_model="gemini-3.7-flash",
+            sleeps=sleeps,
+        )
+    )
+    assert turn.text == "ok"
+    assert models == [
+        "gemini-3.8-flash",
+        "gemini-3.8-flash",
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
+    ]
+    assert sleeps == [1.0, 2.0, 4.0]
+
+
+def test_chat_route_returns_friendly_503_when_busy(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise LLMBusyError(BUSY_MESSAGE)
+
+    monkeypatch.setattr("app.routes.chat.run_chat", boom)
+    response = client.post("/chat", json={"message": "Soybean ka bhav?"})
+    assert response.status_code == 503
+    assert response.json()["detail"] == BUSY_MESSAGE
+    assert "google" not in response.json()["detail"].casefold()
+    assert "429" not in response.json()["detail"]
+
+
+def test_thought_signature_preserved_on_follow_up_request() -> None:
+    """Model functionCall parts must be echoed with thought_signature intact."""
+    from google.genai import types
+
+    signature = b"thought-sig-fixture-bytes"
+    model_content = types.Content(
+        role="model",
+        parts=[
+            types.Part(
+                function_call=types.FunctionCall(
+                    name="get_price",
+                    args={"crop": "Wheat", "mandi": "Indore"},
+                ),
+                thought_signature=signature,
+            )
+        ],
+    )
+
+    class _Candidate:
+        def __init__(self, content: object) -> None:
+            self.content = content
+
+    class _Response:
+        def __init__(
+            self,
+            *,
+            content: object | None = None,
+            text: str | None = None,
+        ) -> None:
+            self.candidates = [_Candidate(content)] if content is not None else []
+            self.function_calls = None
+            self._text = text
+
+        @property
+        def text(self) -> str | None:
+            return self._text
+
+    captured: list[list[object]] = []
+    step = {"n": 0}
+
+    def generate(*, model: str, contents: list[object], config: object) -> _Response:
+        del model, config
+        captured.append(list(contents))
+        step["n"] += 1
+        if step["n"] == 1:
+            return _Response(content=model_content)
+        return _Response(
+            content=types.Content(
+                role="model",
+                parts=[types.Part.from_text(text="Indore Wheat modal is 2000.")],
+            ),
+            text="Indore Wheat modal is 2000.",
+        )
+
+    provider = GeminiProvider(
+        api_key="test-key",
+        model="gemini-3.8-flash",
+        sleep=lambda _delay: None,
+        jitter=lambda: 0.0,
+        generate=generate,
+    )
+
+    first = provider.complete(
+        system="sys",
+        messages=[ChatMessage(role="user", content="Wheat price in Indore?")],
+        tools=[],
+    )
+    assert len(first.tool_calls) == 1
+    assert first.tool_calls[0].name == "get_price"
+    assert first.raw_content is model_content
+    assert first.raw_content.parts[0].thought_signature == signature
+
+    # Simulate the runner: original model content + one tool response turn.
+    follow_up = provider.complete(
+        system="sys",
+        messages=[
+            ChatMessage(role="user", content="Wheat price in Indore?"),
+            ChatMessage(
+                role="assistant",
+                tool_calls=first.tool_calls,
+                raw_content=first.raw_content,
+            ),
+            ChatMessage(
+                role="tool",
+                content='{"ok": true, "modal_price": 2000}',
+                tool_name="get_price",
+                tool_call_id=first.tool_calls[0].id,
+            ),
+        ],
+        tools=[],
+    )
+    assert "2000" in (follow_up.text or "")
+
+    assert len(captured) == 2
+    second_contents = captured[1]
+    assert len(second_contents) == 3
+    echoed_model = second_contents[1]
+    assert echoed_model is model_content
+    assert echoed_model.parts[0].thought_signature == signature
+    assert echoed_model.parts[0].function_call.name == "get_price"
+    tool_turn = second_contents[2]
+    assert tool_turn.role == "user"
+    assert len(tool_turn.parts) == 1
+    assert tool_turn.parts[0].function_response is not None
+    assert tool_turn.parts[0].function_response.name == "get_price"
+    assert echoed_model.parts[0].thought_signature == signature

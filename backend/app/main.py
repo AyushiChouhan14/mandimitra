@@ -12,8 +12,9 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
+from app.config import get_settings, log_llm_key_status
 from app.db import get_db, init_db
+from app.routes.chat import router as chat_router
 from app.routes.market import router as market_router
 
 
@@ -29,6 +30,7 @@ def _cors_origins() -> list[str]:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    log_llm_key_status()
     init_db()
     yield
 
@@ -38,10 +40,11 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
     allow_credentials=False,
-    allow_methods=["GET"],
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
 app.include_router(market_router)
+app.include_router(chat_router)
 
 
 @app.exception_handler(SQLAlchemyError)

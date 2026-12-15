@@ -2,6 +2,7 @@
 
 import datetime as dt
 from decimal import Decimal
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -119,4 +120,24 @@ class SignalResponse(BaseModel):
     disclaimer: str = (
         "Informational only — not a guaranteed financial outcome. "
         "Forecasts use stored prices and optional weather; they can be wrong."
+    )
+
+
+class ChatToolCall(BaseModel):
+    name: str
+    arguments: dict[str, Any]
+    result: dict[str, Any]
+
+
+class ChatRequest(BaseModel):
+    message: str
+    locale: str | None = None
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    tools_used: list[ChatToolCall]
+    log_id: int | None = None
+    disclaimer: str = (
+        "This is guidance based on past data, not a guarantee."
     )

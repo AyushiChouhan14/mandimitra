@@ -64,6 +64,9 @@ Price routes read stored rows. `crop` is the commodity and `mandi` is the market
 - `GET /prices/history?crop=&mandi=&days=30`
 - `GET /compare?crop=&district=`
 - `GET /signal?crop=&mandi=` — Sell / Wait / Watch with reasons and a 7-day price range (informational only)
+- `POST /chat` — Ask the tool-using agent (`{"message":"…"}`). Needs `LLM_API_KEY` (Gemini). Questions and tool calls are stored in `chat_logs` for evaluation.
+
+The Ask page is a chat UI with suggested questions and a “How I found this” section listing tools used.
 
 ```bash
 cd backend

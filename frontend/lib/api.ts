@@ -88,6 +88,19 @@ export function fetchHealth() {
   return getJson<HealthResponse>("/health");
 }
 
+async function parseApiError(response: Response, href: string): Promise<ApiError> {
+  let detail = `Request failed (${response.status}) for ${href}.`;
+  try {
+    const body = (await response.json()) as { detail?: string };
+    if (typeof body.detail === "string" && body.detail.trim()) {
+      detail = `${body.detail.trim()} (${href})`;
+    }
+  } catch {
+    // keep status message
+  }
+  return new ApiError(detail, response.status);
+}
+
 async function getJson<T>(path: string, query?: Record<string, string>): Promise<T> {
   const url = new URL(path, `${apiBaseUrl()}/`);
   if (query) {
@@ -111,16 +124,35 @@ async function getJson<T>(path: string, query?: Record<string, string>): Promise
   }
 
   if (!response.ok) {
-    let detail = `Request failed (${response.status}) for ${href}.`;
-    try {
-      const body = (await response.json()) as { detail?: string };
-      if (typeof body.detail === "string" && body.detail.trim()) {
-        detail = `${body.detail.trim()} (${href})`;
-      }
-    } catch {
-      // keep status message
-    }
-    throw new ApiError(detail, response.status);
+    throw await parseApiError(response, href);
+  }
+
+  return (await response.json()) as T;
+}
+
+async function postJson<T>(path: string, body: Record<string, unknown>): Promise<T> {
+  const href = new URL(path, `${apiBaseUrl()}/`).toString();
+
+  let response: Response;
+  try {
+    response = await fetch(href, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(
+      `Could not reach the price API at ${href}. Is the backend running?`,
+      0,
+    );
+  }
+
+  if (!response.ok) {
+    throw await parseApiError(response, href);
   }
 
   return (await response.json()) as T;
@@ -209,6 +241,26 @@ export type SignalResponse = {
 
 export function fetchSignal(crop: string, mandi: string) {
   return getJson<SignalResponse>("/signal", { crop, mandi });
+}
+
+export type ChatToolCall = {
+  name: string;
+  arguments: Record<string, unknown>;
+  result: Record<string, unknown>;
+};
+
+export type ChatResponse = {
+  answer: string;
+  tools_used: ChatToolCall[];
+  log_id: number | null;
+  disclaimer: string;
+};
+
+export function postChat(message: string, locale?: string) {
+  return postJson<ChatResponse>("/chat", {
+    message,
+    ...(locale ? { locale } : {}),
+  });
 }
 
 /** Net rupees after transport and handling. Distance-null rows skip transport. */
