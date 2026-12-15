@@ -163,6 +163,28 @@ async function postJson<T>(path: string, body: Record<string, unknown>): Promise
   return (await response.json()) as T;
 }
 
+async function deleteJson(path: string): Promise<void> {
+  const href = new URL(path, `${apiBaseUrl()}/`).toString();
+
+  let response: Response;
+  try {
+    response = await fetch(href, {
+      method: "DELETE",
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(
+      `Could not reach the price API at ${href}. Is the backend running?`,
+      0,
+    );
+  }
+
+  if (!response.ok) {
+    throw await parseApiError(response, href);
+  }
+}
+
 export function fetchCrops() {
   return getJson<{ data_date: string; crops: string[] }>("/crops");
 }
@@ -176,6 +198,43 @@ export function fetchMandis(state?: string) {
 
 export function fetchLatestPrice(crop: string, mandi: string) {
   return getJson<PriceQuote>("/prices/latest", { crop, mandi });
+}
+
+export type AlertDirection = "above" | "below";
+
+export type AlertItem = {
+  id: number;
+  crop: string;
+  mandi: string;
+  target_price: string | number;
+  direction: AlertDirection | string;
+  status: "active" | "triggered" | string;
+  created_at: string;
+  triggered_at: string | null;
+  triggered_price: string | number | null;
+  triggered_price_date: string | null;
+};
+
+export type AlertListResponse = {
+  active: AlertItem[];
+  triggered: AlertItem[];
+};
+
+export function fetchAlerts() {
+  return getJson<AlertListResponse>("/alerts");
+}
+
+export function createAlert(body: {
+  crop: string;
+  mandi: string;
+  target_price: number;
+  direction: AlertDirection;
+}) {
+  return postJson<AlertItem>("/alerts", body);
+}
+
+export function deleteAlert(alertId: number) {
+  return deleteJson(`/alerts/${alertId}`);
 }
 
 export function fetchPriceHistory(crop: string, mandi: string, days = 30) {

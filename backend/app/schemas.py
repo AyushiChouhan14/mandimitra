@@ -140,6 +140,31 @@ class SignalResponse(BaseModel):
     )
 
 
+class AlertCreate(BaseModel):
+    crop: str
+    mandi: str
+    target_price: float
+    direction: str  # "above" | "below"
+
+
+class AlertItem(BaseModel):
+    id: int
+    crop: str
+    mandi: str
+    target_price: Decimal
+    direction: str
+    status: str  # "active" | "triggered"
+    created_at: dt.datetime
+    triggered_at: dt.datetime | None = None
+    triggered_price: Decimal | None = None
+    triggered_price_date: dt.date | None = None
+
+
+class AlertListResponse(BaseModel):
+    active: list[AlertItem]
+    triggered: list[AlertItem]
+
+
 class ChatToolCall(BaseModel):
     name: str
     arguments: dict[str, Any]

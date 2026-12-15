@@ -79,3 +79,20 @@ class ChatLog(Base):
     question: Mapped[str] = mapped_column(Text, nullable=False)
     answer: Mapped[str] = mapped_column(Text, nullable=False)
     tool_calls: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+
+
+class Alert(Base):
+    """Price alert: fire once when modal crosses target above or below."""
+
+    __tablename__ = "alerts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    crop: Mapped[str] = mapped_column(String(255), nullable=False)
+    mandi: Mapped[str] = mapped_column(String(255), nullable=False)
+    target_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    # "above" | "below"
+    direction: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    triggered_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    triggered_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    triggered_price_date: Mapped[dt.date | None] = mapped_column(Date)

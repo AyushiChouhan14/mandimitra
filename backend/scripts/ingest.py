@@ -329,8 +329,24 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     _print_summary(summary)
     if summary.get("status") in _SUCCESS_STATUSES:
+        _check_alerts_after_ingest()
         return 0
     return 1
+
+
+def _check_alerts_after_ingest() -> None:
+    """After new prices are saved, mark any crossed active alerts as triggered."""
+    try:
+        from app.services.alerts import check_alerts
+    except Exception as exc:  # noqa: BLE001
+        print(f"alerts: could not load checker ({exc})", flush=True)
+        return
+    try:
+        with SessionLocal() as session:
+            triggered = check_alerts(session)
+        print(f"alerts: triggered {triggered}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"alerts: check failed ({exc})", flush=True)
 
 
 def github_actions_database_error() -> str | None:
