@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { FavouriteStar } from "@/components/FavouriteStar";
 import { useLanguage } from "@/components/LanguageProvider";
 import { MinMaxBar } from "@/components/MinMaxBar";
 import { PriceHistoryChart } from "@/components/PriceHistoryChart";
@@ -22,6 +23,15 @@ import {
   type MandiItem,
   type PriceQuote,
 } from "@/lib/api";
+import {
+  EMPTY_FAVOURITES,
+  isFavourite,
+  orderWithFavourites,
+  readFavourites,
+  toggleFavouriteName,
+  writeFavourites,
+  type Favourites,
+} from "@/lib/favourites";
 import { formatCropLabel } from "@/lib/i18n";
 
 type ListState =
@@ -48,8 +58,19 @@ export default function HomePage() {
   const [prices, setPrices] = useState<PriceState | null>(null);
   const [listNonce, setListNonce] = useState(0);
   const [priceNonce, setPriceNonce] = useState(0);
+  const [favourites, setFavourites] = useState<Favourites>(EMPTY_FAVOURITES);
+  const [favouritesReady, setFavouritesReady] = useState(false);
+
+  // Read localStorage only after mount to avoid SSR/client hydration mismatch.
+  useEffect(() => {
+    setFavourites(readFavourites());
+    setFavouritesReady(true);
+  }, []);
 
   useEffect(() => {
+    if (!favouritesReady) {
+      return;
+    }
     let cancelled = false;
 
     void (async () => {
@@ -72,14 +93,23 @@ export default function HomePage() {
           crops: cropResponse.crops,
           mandis: mandiResponse.mandis,
         });
-        setCrop((current) =>
-          current && cropResponse.crops.includes(current)
-            ? current
-            : cropResponse.crops[0],
-        );
+        const stored = readFavourites();
+        setCrop((current) => {
+          if (current && cropResponse.crops.includes(current)) {
+            return current;
+          }
+          const favCrop = stored.crops.find((name) =>
+            cropResponse.crops.includes(name),
+          );
+          return favCrop ?? cropResponse.crops[0];
+        });
         setMandi((current) => {
           const names = mandiResponse.mandis.map((item) => item.mandi);
-          return current && names.includes(current) ? current : names[0];
+          if (current && names.includes(current)) {
+            return current;
+          }
+          const favMandi = stored.mandis.find((name) => names.includes(name));
+          return favMandi ?? names[0];
         });
       } catch (error) {
         if (cancelled) {
@@ -96,7 +126,7 @@ export default function HomePage() {
     return () => {
       cancelled = true;
     };
-  }, [listNonce, copy.listsError]);
+  }, [listNonce, copy.listsError, favouritesReady]);
 
   useEffect(() => {
     if (!crop || !mandi) {
@@ -187,18 +217,53 @@ export default function HomePage() {
 
   const cropOptions =
     lists.status === "ready"
-      ? lists.crops.map((name) => ({
+      ? orderWithFavourites(lists.crops, favourites.crops).map((name) => ({
           value: name,
-          label: formatCropLabel(name, copy.crops),
+          label: `${isFavourite(favourites.crops, name) ? "★ " : ""}${formatCropLabel(name, copy.crops)}`,
         }))
       : [];
   const mandiOptions =
     lists.status === "ready"
-      ? lists.mandis.map((item) => ({
-          value: item.mandi,
-          label: `${item.mandi} · ${item.district}`,
-        }))
+      ? orderWithFavourites(
+          lists.mandis.map((item) => item.mandi),
+          favourites.mandis,
+        ).map((name) => {
+          const item = lists.mandis.find((row) => row.mandi === name);
+          const base = item ? `${item.mandi} · ${item.district}` : name;
+          return {
+            value: name,
+            label: `${isFavourite(favourites.mandis, name) ? "★ " : ""}${base}`,
+          };
+        })
       : [];
+
+  const toggleCropFavourite = useCallback(() => {
+    if (!crop) {
+      return;
+    }
+    setFavourites((current) => {
+      const next = {
+        ...current,
+        crops: toggleFavouriteName(current.crops, crop),
+      };
+      writeFavourites(next);
+      return next;
+    });
+  }, [crop]);
+
+  const toggleMandiFavourite = useCallback(() => {
+    if (!mandi) {
+      return;
+    }
+    setFavourites((current) => {
+      const next = {
+        ...current,
+        mandis: toggleFavouriteName(current.mandis, mandi),
+      };
+      writeFavourites(next);
+      return next;
+    });
+  }, [mandi]);
 
   return (
     <div className="flex min-w-0 flex-col gap-10">
@@ -212,28 +277,50 @@ export default function HomePage() {
           className="grid gap-6 sm:grid-cols-2"
           aria-busy={lists.status === "loading"}
         >
-          <Select
-            label={copy.crop}
-            name="crop"
-            options={cropOptions}
-            value={crop}
-            placeholder={
-              lists.status === "loading" ? copy.loadingLists : copy.pickCrop
-            }
-            disabled={lists.status !== "ready"}
-            onChange={(event) => onCropChange(event.target.value)}
-          />
-          <Select
-            label={copy.mandi}
-            name="mandi"
-            options={mandiOptions}
-            value={mandi}
-            placeholder={
-              lists.status === "loading" ? copy.loadingLists : copy.pickMandi
-            }
-            disabled={lists.status !== "ready"}
-            onChange={(event) => onMandiChange(event.target.value)}
-          />
+          <div className="flex items-end gap-2">
+            <div className="min-w-0 flex-1">
+              <Select
+                label={copy.crop}
+                name="crop"
+                options={cropOptions}
+                value={crop}
+                placeholder={
+                  lists.status === "loading" ? copy.loadingLists : copy.pickCrop
+                }
+                disabled={lists.status !== "ready"}
+                onChange={(event) => onCropChange(event.target.value)}
+              />
+            </div>
+            <FavouriteStar
+              active={isFavourite(favourites.crops, crop)}
+              disabled={!crop || lists.status !== "ready"}
+              addLabel={copy.addToFavourites}
+              removeLabel={copy.removeFromFavourites}
+              onToggle={toggleCropFavourite}
+            />
+          </div>
+          <div className="flex items-end gap-2">
+            <div className="min-w-0 flex-1">
+              <Select
+                label={copy.mandi}
+                name="mandi"
+                options={mandiOptions}
+                value={mandi}
+                placeholder={
+                  lists.status === "loading" ? copy.loadingLists : copy.pickMandi
+                }
+                disabled={lists.status !== "ready"}
+                onChange={(event) => onMandiChange(event.target.value)}
+              />
+            </div>
+            <FavouriteStar
+              active={isFavourite(favourites.mandis, mandi)}
+              disabled={!mandi || lists.status !== "ready"}
+              addLabel={copy.addToFavourites}
+              removeLabel={copy.removeFromFavourites}
+              onToggle={toggleMandiFavourite}
+            />
+          </div>
         </div>
 
         {lists.status === "loading" ? (

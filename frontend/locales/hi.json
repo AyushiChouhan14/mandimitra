@@ -26,6 +26,8 @@
   "selectPrompt": "फसल और मंडी चुनें।",
   "retry": "फिर कोशिश करें",
   "pickCrop": "फसल चुनें",
+  "addToFavourites": "पसंदीदा में जोड़ें",
+  "removeFromFavourites": "पसंदीदा से हटाएँ",
   "pickMandi": "मंडी चुनें",
   "listsError": "फसल और मंडी लोड नहीं हो सकीं।",
   "pricesError": "इस चयन के भाव लोड नहीं हो सके।",

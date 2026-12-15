@@ -26,6 +26,8 @@
   "selectPrompt": "Choose a crop and mandi.",
   "retry": "Try again",
   "pickCrop": "Select a crop",
+  "addToFavourites": "Add to favourites",
+  "removeFromFavourites": "Remove from favourites",
   "pickMandi": "Select a mandi",
   "listsError": "Could not load crops and mandis.",
   "pricesError": "Could not load prices for this selection.",
