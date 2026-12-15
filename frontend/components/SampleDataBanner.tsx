@@ -39,11 +39,12 @@ export function SampleDataBanner() {
       role="status"
       aria-live="polite"
     >
-      <div className="mx-auto flex max-w-5xl items-center gap-3">
-        <Badge tone="turmeric">{copy.sampleDataBadge}</Badge>
-        <p className="text-base text-ink/80">
-          These numbers are fake practice data from sample.db — not live mandi
-          prices.
+      <div className="mx-auto flex max-w-5xl flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+        <Badge tone="turmeric" className="w-fit shrink-0">
+          {copy.sampleDataBadge}
+        </Badge>
+        <p className="min-w-0 text-base leading-relaxed text-ink/80">
+          {copy.sampleDataBody}
         </p>
       </div>
     </div>

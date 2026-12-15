@@ -7,7 +7,7 @@ import { MinMaxBar } from "@/components/MinMaxBar";
 import { PriceHistoryChart } from "@/components/PriceHistoryChart";
 import { SignalCard } from "@/components/SignalCard";
 import { WeatherStrip } from "@/components/WeatherStrip";
-import { Button, Card, PriceTag, Select, Skeleton } from "@/components/ui";
+import { Badge, Button, Card, PriceTag, Select, Skeleton } from "@/components/ui";
 import {
   ApiError,
   changeVsDaysAgo,
@@ -22,6 +22,7 @@ import {
   type MandiItem,
   type PriceQuote,
 } from "@/lib/api";
+import { formatCropLabel } from "@/lib/i18n";
 
 type ListState =
   | { status: "loading" }
@@ -87,9 +88,7 @@ export default function HomePage() {
         setLists({
           status: "error",
           message:
-            error instanceof ApiError
-              ? error.message
-              : "Could not load crops and mandis.",
+            error instanceof ApiError ? error.message : copy.listsError,
         });
       }
     })();
@@ -97,7 +96,7 @@ export default function HomePage() {
     return () => {
       cancelled = true;
     };
-  }, [listNonce]);
+  }, [listNonce, copy.listsError]);
 
   useEffect(() => {
     if (!crop || !mandi) {
@@ -130,9 +129,7 @@ export default function HomePage() {
         setPrices({
           status: "error",
           message:
-            error instanceof ApiError
-              ? error.message
-              : "Could not load prices for this selection.",
+            error instanceof ApiError ? error.message : copy.pricesError,
         });
       }
     })();
@@ -140,7 +137,7 @@ export default function HomePage() {
     return () => {
       cancelled = true;
     };
-  }, [crop, mandi, priceNonce, copy.emptyPrice]);
+  }, [crop, mandi, priceNonce, copy.emptyPrice, copy.pricesError]);
 
   const onCropChange = useCallback((value: string) => {
     setCrop(value);
@@ -190,7 +187,10 @@ export default function HomePage() {
 
   const cropOptions =
     lists.status === "ready"
-      ? lists.crops.map((name) => ({ value: name, label: name }))
+      ? lists.crops.map((name) => ({
+          value: name,
+          label: formatCropLabel(name, copy.crops),
+        }))
       : [];
   const mandiOptions =
     lists.status === "ready"
@@ -201,9 +201,9 @@ export default function HomePage() {
       : [];
 
   return (
-    <div className="flex flex-col gap-10">
+    <div className="flex min-w-0 flex-col gap-10">
       <header className="flex max-w-2xl flex-col gap-3">
-        <h1 className="text-3xl sm:text-4xl">{copy.boardTitle}</h1>
+        <h1 className="break-words text-3xl sm:text-4xl">{copy.boardTitle}</h1>
         <p className="text-base leading-relaxed text-ink/80">{copy.boardSubtitle}</p>
       </header>
 
@@ -277,17 +277,25 @@ export default function HomePage() {
             <PriceTag
               size="lg"
               label={copy.modalLabel}
+              hint={copy.modalHint}
               value={formatRupees(modal)}
               change={changeText}
               direction={change?.direction ?? "flat"}
             />
             <MinMaxBar min={min} max={max} modal={modal} label={copy.rangeLabel} />
-            <p className="text-base text-ink/70">
-              {copy.dataAsOf}{" "}
-              <time dateTime={prices.latest.date} className="rate-number text-ink">
-                {prices.latest.date}
-              </time>
-              <span className="text-ink/50"> · {prices.latest.mandi}</span>
+            <p className="flex flex-wrap items-center gap-2 text-base text-ink/70">
+              <span>
+                {copy.dataAsOf}{" "}
+                <time dateTime={prices.latest.date} className="rate-number text-ink">
+                  {prices.latest.date}
+                </time>
+                <span className="text-ink/50"> · {prices.latest.mandi}</span>
+              </span>
+              {prices.latest.is_stale ? (
+                <Badge tone="down" className="normal-case tracking-normal">
+                  {copy.dataOldBadge}
+                </Badge>
+              ) : null}
             </p>
           </Card>
 
@@ -300,14 +308,21 @@ export default function HomePage() {
               }))}
               emptyLabel={copy.chartEmpty}
             />
-            <p className="text-base text-ink/70">
-              {copy.dataAsOf}{" "}
-              <time
-                dateTime={prices.history.data_date}
-                className="rate-number text-ink"
-              >
-                {prices.history.data_date}
-              </time>
+            <p className="flex flex-wrap items-center gap-2 text-base text-ink/70">
+              <span>
+                {copy.dataAsOf}{" "}
+                <time
+                  dateTime={prices.history.data_date}
+                  className="rate-number text-ink"
+                >
+                  {prices.history.data_date}
+                </time>
+              </span>
+              {prices.history.is_stale ? (
+                <Badge tone="down" className="normal-case tracking-normal">
+                  {copy.dataOldBadge}
+                </Badge>
+              ) : null}
             </p>
           </Card>
 

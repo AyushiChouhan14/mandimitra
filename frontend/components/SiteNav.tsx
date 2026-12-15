@@ -40,8 +40,8 @@ export function SiteNav() {
         </div>
 
         <nav
-          aria-label="Main"
-          className="flex flex-wrap items-center gap-1 sm:gap-2"
+          aria-label={copy.navAria}
+          className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-2"
         >
           {links.map((link) => {
             const active =
@@ -53,7 +53,7 @@ export function SiteNav() {
                 key={link.href}
                 href={link.href}
                 className={[
-                  "border px-3 py-1.5 text-base font-body no-underline",
+                  "max-w-full border px-3 py-1.5 text-base font-body no-underline",
                   active
                     ? "border-ink bg-sand text-ink"
                     : "border-transparent text-ink hover:border-sand",

@@ -4,6 +4,8 @@ type ChangeDirection = "up" | "down" | "flat";
 
 export type PriceTagProps = HTMLAttributes<HTMLElement> & {
   label: string;
+  /** Short clarifying hint shown under the label when space allows. */
+  hint?: string;
   value: string;
   unit?: string;
   change?: string;
@@ -30,6 +32,7 @@ const valueClass = {
 
 export function PriceTag({
   label,
+  hint,
   value,
   unit = "₹/quintal",
   change,
@@ -43,7 +46,14 @@ export function PriceTag({
       className={["flex flex-col gap-2 text-ink", className].join(" ")}
       {...props}
     >
-      <p className="text-base font-body text-ink/80">{label}</p>
+      <div className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:flex-wrap sm:items-baseline sm:gap-2">
+        <p className="text-base font-body text-ink/80">{label}</p>
+        {hint ? (
+          <p className="hidden text-base text-ink/60 sm:inline sm:text-sm">
+            ({hint})
+          </p>
+        ) : null}
+      </div>
       <p
         className={[
           "rate-number font-semibold leading-none",

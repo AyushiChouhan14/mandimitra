@@ -16,6 +16,7 @@ import {
   type ComparisonResponse,
   type MandiItem,
 } from "@/lib/api";
+import { formatCropLabel } from "@/lib/i18n";
 
 type ListState =
   | { status: "loading" }
@@ -87,17 +88,14 @@ export default function ComparePage() {
         }
         setLists({
           status: "error",
-          message:
-            error instanceof ApiError
-              ? error.message
-              : "Could not load crops and mandis.",
+          message: error instanceof ApiError ? error.message : copy.listsError,
         });
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [listNonce]);
+  }, [listNonce, copy.listsError]);
 
   useEffect(() => {
     if (!crop || !district || !homeMandi) {
@@ -180,7 +178,10 @@ export default function ComparePage() {
 
   const cropOptions =
     lists.status === "ready"
-      ? lists.crops.map((name) => ({ value: name, label: name }))
+      ? lists.crops.map((name) => ({
+          value: name,
+          label: formatCropLabel(name, copy.crops),
+        }))
       : [];
   const mandiOptions =
     lists.status === "ready"
@@ -195,9 +196,9 @@ export default function ComparePage() {
     (compare === null || compare.status === "loading");
 
   return (
-    <div className="flex flex-col gap-10">
+    <div className="flex min-w-0 flex-col gap-10">
       <header className="flex max-w-2xl flex-col gap-3">
-        <h1 className="text-3xl sm:text-4xl">{copy.compareTitle}</h1>
+        <h1 className="break-words text-3xl sm:text-4xl">{copy.compareTitle}</h1>
         <p className="text-base leading-relaxed text-ink/80">{copy.compareSubtitle}</p>
       </header>
 

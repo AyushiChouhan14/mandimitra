@@ -9,6 +9,7 @@
 
   body {
     @apply bg-cream text-ink font-body antialiased;
+    overflow-x: hidden;
   }
 
   h1,
@@ -16,6 +17,21 @@
   h3,
   h4 {
     @apply font-display font-semibold tracking-tight text-ink;
+  }
+
+  /* Devanagari (incl. headings) uses Mukta; long Hindi lines wrap on small screens. */
+  html.locale-hi body,
+  html.locale-hi h1,
+  html.locale-hi h2,
+  html.locale-hi h3,
+  html.locale-hi h4,
+  html.locale-hi button,
+  html.locale-hi input,
+  html.locale-hi select,
+  html.locale-hi textarea {
+    font-family: var(--font-mukta), "Noto Sans Devanagari", system-ui, sans-serif;
+    word-break: break-word;
+    overflow-wrap: anywhere;
   }
 
   a {

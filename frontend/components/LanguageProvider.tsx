@@ -10,34 +10,61 @@ import {
   type ReactNode,
 } from "react";
 
-import { Locale, navCopy, otherLocale } from "@/lib/i18n";
+import {
+  type Copy,
+  type Locale,
+  messages,
+  otherLocale,
+  readStoredLocale,
+  writeStoredLocale,
+} from "@/lib/i18n";
 
 type LanguageContextValue = {
   locale: Locale;
-  copy: (typeof navCopy)[Locale];
+  copy: Copy;
   toggleLocale: () => void;
+  setLocale: (locale: Locale) => void;
 };
 
 const LanguageContext = createContext<LanguageContextValue | null>(null);
 
 export function LanguageProvider({ children }: { children: ReactNode }) {
-  const [locale, setLocale] = useState<Locale>("en");
+  const [locale, setLocaleState] = useState<Locale>("en");
+  const [ready, setReady] = useState(false);
 
-  const toggleLocale = useCallback(() => {
-    setLocale((current) => otherLocale(current));
+  useEffect(() => {
+    const stored = readStoredLocale();
+    if (stored) {
+      setLocaleState(stored);
+    }
+    setReady(true);
   }, []);
 
   useEffect(() => {
-    document.documentElement.lang = locale;
-  }, [locale]);
+    if (!ready) {
+      return;
+    }
+    writeStoredLocale(locale);
+    document.documentElement.lang = locale === "hi" ? "hi" : "en";
+    document.documentElement.classList.toggle("locale-hi", locale === "hi");
+  }, [locale, ready]);
+
+  const setLocale = useCallback((next: Locale) => {
+    setLocaleState(next);
+  }, []);
+
+  const toggleLocale = useCallback(() => {
+    setLocaleState((current) => otherLocale(current));
+  }, []);
 
   const value = useMemo(
     () => ({
       locale,
-      copy: navCopy[locale],
+      copy: messages[locale],
       toggleLocale,
+      setLocale,
     }),
-    [locale, toggleLocale],
+    [locale, toggleLocale, setLocale],
   );
 
   return (

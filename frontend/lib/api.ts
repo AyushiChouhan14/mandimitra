@@ -16,6 +16,9 @@ export type PriceQuote = {
   min_price: string | number | null;
   max_price: string | number | null;
   modal_price: string | number | null;
+  is_sample?: boolean;
+  /** True when the market date is more than 3 days before today. */
+  is_stale?: boolean;
 };
 
 export type HistoryPoint = {
@@ -30,6 +33,8 @@ export type HistoryResponse = {
   crop: string;
   mandi: string;
   data_date: string;
+  /** True when ``data_date`` is more than 3 days before today. */
+  is_stale?: boolean;
   prices: HistoryPoint[];
 };
 
@@ -253,13 +258,15 @@ export type ChatResponse = {
   answer: string;
   tools_used: ChatToolCall[];
   log_id: number | null;
+  language: string;
   disclaimer: string;
 };
 
-export function postChat(message: string, locale?: string) {
+/** Send the UI language so the agent replies in en/hi regardless of Hinglish questions. */
+export function postChat(message: string, language: "en" | "hi" = "en") {
   return postJson<ChatResponse>("/chat", {
     message,
-    ...(locale ? { locale } : {}),
+    language,
   });
 }
 

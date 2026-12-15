@@ -1,176 +1,97 @@
+import en from "@/locales/en.json";
+import hi from "@/locales/hi.json";
+
 export type Locale = "en" | "hi";
 
-export const navCopy = {
-  en: {
-    brand: "MandiMitra",
-    home: "Home",
-    compare: "Compare",
-    ask: "Ask",
-    alerts: "Alerts",
-    language: "हिंदी",
-    languageAria: "Switch to Hindi",
-    boardTitle: "Today’s rate board",
-    boardSubtitle: "Pick a crop and mandi to see the stored modal price.",
-    crop: "Crop",
-    mandi: "Mandi",
-    modalLabel: "Modal price",
-    rangeLabel: "Min–max range",
-    chartTitle: "Last 30 days",
-    chartEmpty: "No history points for this crop and mandi yet.",
-    dataAsOf: "Data as of",
-    changeVs7d: "vs 7 days ago",
-    changeUnavailable: "7-day change not available yet",
-    unchanged: "No change vs 7 days ago",
-    loadingLists: "Loading crops…",
-    loadingPrices: "Loading prices…",
-    emptyLists: "No crops found",
-    emptyPrice: "No stored price for this crop and mandi yet.",
-    selectPrompt: "Choose a crop and mandi.",
-    retry: "Try again",
-    pickCrop: "Select a crop",
-    pickMandi: "Select a mandi",
-    compareTitle: "Compare nearby mandis",
-    compareSubtitle:
-      "Same district, sorted by modal price. Distance uses your home mandi’s coordinates.",
-    homeMandi: "Home mandi",
-    pickHomeMandi: "Select home mandi",
-    quantity: "Quantity (quintals)",
-    transport: "Transport ₹ / km / quintal",
-    handling: "Handling ₹ / quintal",
-    profitTitle: "Profit calculator",
-    profitHint: "Net = (modal − transport×km − handling) × quantity.",
-    colMandi: "Mandi",
-    colDistance: "Distance",
-    colPrice: "Modal price",
-    colArrival: "Arrival (t)",
-    colProfit: "Net profit",
-    bestBadge: "Best net",
-    km: "km",
-    loadingCompare: "Loading comparison…",
-    emptyCompare: "No stored prices for this crop in that district yet.",
-    missingCoords:
-      "Distance needs latitude and longitude on the mandis table. Rows without coords show “distance unavailable”. District-centre coords show “~ approx. distance”.",
-    distanceUnavailable: "distance unavailable",
-    approxDistance: "~ approx. distance",
-    sampleDataBadge: "SAMPLE DATA",
-    weatherTitle: "7-day weather",
-    weatherLoading: "Loading weather…",
-    weatherError: "Weather could not be loaded.",
-    weatherUnavailable: "location unavailable for this mandi",
-    weatherApprox: "Location is approximate (district centre).",
-    weatherRain: "rain",
-    rainWarning:
-      "Heavy rain expected in the next 3 days. It can affect transport and storage.",
-    signalSell: "Sell",
-    signalWait: "Wait",
-    signalWatch: "Watch",
-    signalRangeLabel: "Expected next week",
-    signalDisclaimer:
-      "This is guidance based on past data, not a guarantee.",
-    signalLoading: "Loading advice…",
-    signalError: "Advice could not be loaded.",
-    signalEmpty: "Not enough stored prices yet for sell / wait advice.",
-    askTitle: "Ask MandiMitra",
-    askSubtitle: "Ask about prices, trends, nearby mandis, weather, or sell / wait.",
-    askPlaceholder: "Type your question…",
-    askSend: "Ask",
-    askThinking: "Looking up stored data…",
-    askError: "Could not get an answer.",
-    askEmpty: "Ask a question about a crop and mandi.",
-    askHowTitle: "How I found this",
-    askSuggested: "Try asking",
-    askDisclaimer: "This is guidance based on past data, not a guarantee.",
-    askSuggestion1: "Soybean ka bhav Bhopal mein?",
-    askSuggestion2: "Should I sell wheat in Indore or wait?",
-    askSuggestion3: "Compare soybean mandis in Indore district",
-    askSuggestion4: "Bhopal mein agle 3 din baarish?",
-  },
-  hi: {
-    brand: "मंडीमित्र",
-    home: "होम",
-    compare: "तुलना",
-    ask: "पूछें",
-    alerts: "अलर्ट",
-    language: "English",
-    languageAria: "अंग्रेज़ी में बदलें",
-    boardTitle: "आज का भाव बोर्ड",
-    boardSubtitle: "फसल और मंडी चुनें — संग्रहित मोडल भाव दिखेगा।",
-    crop: "फसल",
-    mandi: "मंडी",
-    modalLabel: "मोडल भाव",
-    rangeLabel: "न्यूनतम–अधिकतम",
-    chartTitle: "पिछले 30 दिन",
-    chartEmpty: "इस फसल और मंडी का इतिहास अभी नहीं है।",
-    dataAsOf: "अद्यतन तिथि",
-    changeVs7d: "7 दिन पहले से",
-    changeUnavailable: "7 दिन का बदलाव अभी उपलब्ध नहीं",
-    unchanged: "7 दिन पहले से कोई बदलाव नहीं",
-    loadingLists: "फसल लोड हो रही हैं…",
-    loadingPrices: "भाव लोड हो रहे हैं…",
-    emptyLists: "कोई फसल नहीं मिली",
-    emptyPrice: "इस फसल और मंडी का संग्रहित भाव नहीं मिला।",
-    selectPrompt: "फसल और मंडी चुनें।",
-    retry: "फिर कोशिश करें",
-    pickCrop: "फसल चुनें",
-    pickMandi: "मंडी चुनें",
-    compareTitle: "नज़दीकी मंडियों की तुलना",
-    compareSubtitle:
-      "एक ही ज़िला, मोडल भाव के अनुसार। दूरी आपकी होम मंडी के निर्देशांक से।",
-    homeMandi: "होम मंडी",
-    pickHomeMandi: "होम मंडी चुनें",
-    quantity: "मात्रा (क्विंटल)",
-    transport: "परिवहन ₹ / किमी / क्विंटल",
-    handling: "हैंडलिंग ₹ / क्विंटल",
-    profitTitle: "लाभ कैलकुलेटर",
-    profitHint: "नेट = (मोडल − परिवहन×किमी − हैंडलिंग) × मात्रा।",
-    colMandi: "मंडी",
-    colDistance: "दूरी",
-    colPrice: "मोडल भाव",
-    colArrival: "आवक (टन)",
-    colProfit: "नेट लाभ",
-    bestBadge: "सर्वोत्तम",
-    km: "किमी",
-    loadingCompare: "तुलना लोड हो रही है…",
-    emptyCompare: "इस फसल के लिए उस ज़िले में भाव नहीं मिला।",
-    missingCoords:
-      "दूरी के लिए मंडी तालिका में अक्षांश–देशांतर चाहिए। बिना निर्देशांक पर “दूरी उपलब्ध नहीं”, ज़िला-केंद्र पर “~ लगभग दूरी”।",
-    distanceUnavailable: "दूरी उपलब्ध नहीं",
-    approxDistance: "~ लगभग दूरी",
-    sampleDataBadge: "नमूना डेटा",
-    weatherTitle: "7 दिन का मौसम",
-    weatherLoading: "मौसम लोड हो रहा है…",
-    weatherError: "मौसम लोड नहीं हो सका।",
-    weatherUnavailable: "इस मंडी के लिए स्थान उपलब्ध नहीं",
-    weatherApprox: "स्थान अनुमानित है (ज़िला केंद्र)।",
-    weatherRain: "बारिश",
-    rainWarning:
-      "अगले 3 दिनों में भारी बारिश की संभावना है। इससे परिवहन और भंडारण प्रभावित हो सकता है।",
-    signalSell: "बेचें",
-    signalWait: "प्रतीक्षा",
-    signalWatch: "निगरानी",
-    signalRangeLabel: "अगले सप्ताह का अनुमान",
-    signalDisclaimer:
-      "यह पिछले आँकड़ों पर आधारित सलाह है, कोई गारंटी नहीं।",
-    signalLoading: "सलाह लोड हो रही है…",
-    signalError: "सलाह लोड नहीं हो सकी।",
-    signalEmpty: "बेचें / प्रतीक्षा सलाह के लिए पर्याप्त भाव नहीं हैं।",
-    askTitle: "मंडीमित्र से पूछें",
-    askSubtitle: "भाव, रुझान, नज़दीकी मंडी, मौसम, या बेचें / प्रतीक्षा के बारे में पूछें।",
-    askPlaceholder: "अपना सवाल लिखें…",
-    askSend: "पूछें",
-    askThinking: "संग्रहित आँकड़े देख रहे हैं…",
-    askError: "जवाब नहीं मिल सका।",
-    askEmpty: "फसल और मंडी के बारे में एक सवाल पूछें।",
-    askHowTitle: "यह कैसे मिला",
-    askSuggested: "ये पूछकर देखें",
-    askDisclaimer: "यह पिछले आँकड़ों पर आधारित सलाह है, कोई गारंटी नहीं।",
-    askSuggestion1: "Soybean ka bhav Bhopal mein?",
-    askSuggestion2: "Indore mein gehun bechun ya intezaar karun?",
-    askSuggestion3: "Indore district mein soybean mandi compare",
-    askSuggestion4: "Bhopal mein agle 3 din baarish?",
-  },
-} as const;
+export type Messages = typeof en;
+export type Copy = Omit<Messages, "crops"> & { crops: Record<string, string> };
+
+export const LOCALE_STORAGE_KEY = "mandimitra.locale";
+
+export const messages: Record<Locale, Copy> = {
+  en: en as Copy,
+  hi: hi as Copy,
+};
+
+/** @deprecated Prefer messages[locale]; kept for gradual call-site clarity. */
+export const navCopy = messages;
 
 export function otherLocale(locale: Locale): Locale {
   return locale === "en" ? "hi" : "en";
+}
+
+export function isLocale(value: string | null | undefined): value is Locale {
+  return value === "en" || value === "hi";
+}
+
+export function readStoredLocale(): Locale | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    const raw = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+    return isLocale(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeStoredLocale(locale: Locale): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+  } catch {
+    // ignore quota / private mode
+  }
+}
+
+/** Case-insensitive / alias lookup into the crops map. */
+export function cropHindiName(
+  storedName: string,
+  crops: Record<string, string>,
+): string | null {
+  const needle = storedName.trim();
+  if (!needle) {
+    return null;
+  }
+  if (crops[needle]) {
+    return crops[needle];
+  }
+  const folded = needle.toLowerCase();
+  for (const [key, value] of Object.entries(crops)) {
+    if (key.toLowerCase() === folded) {
+      return value;
+    }
+  }
+  // Soft match for names like "Soyabean Yellow" (longer keys first).
+  const entries = Object.entries(crops).sort((a, b) => b[0].length - a[0].length);
+  for (const [key, value] of entries) {
+    const k = key.toLowerCase();
+    if (
+      folded === k ||
+      folded.startsWith(`${k} `) ||
+      folded.endsWith(` ${k}`) ||
+      folded.includes(` ${k} `)
+    ) {
+      return value;
+    }
+  }
+  return null;
+}
+
+/**
+ * Show crop in both scripts, e.g. "Soyabean / सोयाबीन".
+ * Value sent to the API stays the stored English/commodity name.
+ */
+export function formatCropLabel(
+  storedName: string,
+  crops: Record<string, string>,
+): string {
+  const hindi = cropHindiName(storedName, crops);
+  if (!hindi) {
+    return storedName;
+  }
+  return `${storedName} / ${hindi}`;
 }

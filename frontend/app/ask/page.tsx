@@ -5,26 +5,62 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { useLanguage } from "@/components/LanguageProvider";
 import { Button, Card } from "@/components/ui";
 import { ApiError, postChat, type ChatToolCall } from "@/lib/api";
+import type { Copy } from "@/lib/i18n";
 
 type ChatMessage = {
   id: string;
   role: "user" | "assistant";
   text: string;
   tools?: ChatToolCall[];
-  disclaimer?: string;
 };
 
 function newId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function toolSummary(call: ChatToolCall): string {
-  const args = call.arguments;
+const TOOL_LABEL_KEYS = {
+  get_price: "toolGetPrice",
+  get_trend: "toolGetTrend",
+  compare_mandis: "toolCompareMandis",
+  get_weather: "toolGetWeather",
+  get_signal: "toolGetSignal",
+} as const;
+
+const ARG_LABEL_KEYS = {
+  crop: "toolArgCrop",
+  mandi: "toolArgMandi",
+  district: "toolArgDistrict",
+  days: "toolArgDays",
+  origin_mandi: "toolArgOriginMandi",
+} as const;
+
+function toolLabel(name: string, copy: Copy): string {
+  const key = TOOL_LABEL_KEYS[name as keyof typeof TOOL_LABEL_KEYS];
+  if (!key) {
+    return name;
+  }
+  return copy[key];
+}
+
+function argLabel(key: string, copy: Copy): string {
+  const mapped = ARG_LABEL_KEYS[key as keyof typeof ARG_LABEL_KEYS];
+  if (!mapped) {
+    return key;
+  }
+  return copy[mapped];
+}
+
+/** Readable “How I found this” line: translated tool + arguments. */
+export function formatToolDisclosure(call: ChatToolCall, copy: Copy): string {
+  const label = toolLabel(call.name, copy);
+  const args = call.arguments ?? {};
   const parts = Object.entries(args)
     .filter(([, value]) => value !== null && value !== undefined && value !== "")
-    .map(([key, value]) => `${key}=${String(value)}`)
-    .slice(0, 4);
-  return parts.length > 0 ? `${call.name} (${parts.join(", ")})` : call.name;
+    .map(([key, value]) => `${argLabel(key, copy)}: ${String(value)}`);
+  if (parts.length === 0) {
+    return label;
+  }
+  return `${label} — ${parts.join(" · ")}`;
 }
 
 export default function AskPage() {
@@ -61,15 +97,18 @@ export default function AskPage() {
     setPending(true);
 
     try {
+      // Always send the UI locale — agent must not guess language from Hinglish alone.
       const response = await postChat(question, locale);
+      const tools = Array.isArray(response.tools_used)
+        ? response.tools_used.filter((tool) => Boolean(tool?.name))
+        : [];
       setMessages((current) => [
         ...current,
         {
           id: newId(),
           role: "assistant",
           text: response.answer,
-          tools: response.tools_used,
-          disclaimer: response.disclaimer || copy.askDisclaimer,
+          tools,
         },
       ]);
     } catch (err) {
@@ -85,9 +124,9 @@ export default function AskPage() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col gap-8">
+    <div className="mx-auto flex w-full min-w-0 max-w-2xl flex-col gap-8">
       <header className="flex flex-col gap-3">
-        <h1 className="text-3xl sm:text-4xl">{copy.askTitle}</h1>
+        <h1 className="break-words text-3xl sm:text-4xl">{copy.askTitle}</h1>
         <p className="text-base leading-relaxed text-ink/80">{copy.askSubtitle}</p>
       </header>
 
@@ -129,23 +168,23 @@ export default function AskPage() {
               </p>
 
               {message.tools && message.tools.length > 0 ? (
-                <details className="border-t border-ink/10 pt-3">
+                <details className="border-t border-ink/10 pt-3" open>
                   <summary className="cursor-pointer text-base font-medium text-ink">
                     {copy.askHowTitle}
                   </summary>
-                  <ul className="mt-3 flex list-disc flex-col gap-1 pl-5 text-base text-ink/80">
+                  <ul className="mt-3 flex list-disc flex-col gap-2 pl-5 text-base leading-relaxed text-ink/80">
                     {message.tools.map((tool, index) => (
-                      <li key={`${tool.name}-${index}`}>{toolSummary(tool)}</li>
+                      <li key={`${tool.name}-${index}`} className="break-words">
+                        {formatToolDisclosure(tool, copy)}
+                      </li>
                     ))}
                   </ul>
                 </details>
               ) : null}
 
-              {message.disclaimer ? (
-                <p className="text-base leading-relaxed text-ink/70">
-                  {message.disclaimer}
-                </p>
-              ) : null}
+              <p className="border-t border-ink/10 pt-3 text-base leading-relaxed text-ink/70">
+                {copy.askDisclaimer}
+              </p>
             </Card>
           ),
         )}
@@ -184,9 +223,15 @@ export default function AskPage() {
             }
           }}
         />
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-base text-ink/60">{copy.askDisclaimer}</p>
-          <Button type="submit" disabled={pending || !input.trim()}>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="min-w-0 text-base leading-relaxed text-ink/60">
+            {copy.askDisclaimer}
+          </p>
+          <Button
+            type="submit"
+            className="w-full shrink-0 sm:w-auto"
+            disabled={pending || !input.trim()}
+          >
             {copy.askSend}
           </Button>
         </div>
