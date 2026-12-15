@@ -59,7 +59,7 @@ function signalLabel(
 }
 
 export function SignalCard({ crop, mandi }: SignalCardProps) {
-  const { copy } = useLanguage();
+  const { copy, locale } = useLanguage();
   const [state, setState] = useState<SignalState>({ status: "loading" });
 
   useEffect(() => {
@@ -140,15 +140,20 @@ export function SignalCard({ crop, mandi }: SignalCardProps) {
             <p className="text-base text-ink/70">
               {copy.signalRangeLabel}{" "}
               <span className="rate-number text-lg text-ink">
-                {formatSignalRange(state.data.forecast)}
+                {formatSignalRange(
+                  state.data.expected_range_low,
+                  state.data.expected_range_high,
+                  state.data.forecast,
+                )}
               </span>
             </p>
           </div>
 
           <ol className="flex list-decimal flex-col gap-2 pl-5 text-base leading-relaxed text-ink/85">
-            {state.data.reasons.slice(0, 3).map((reason) => (
-              <li key={reason}>{reason}</li>
-            ))}
+            {state.data.reasons.slice(0, 3).map((reason) => {
+              const text = locale === "hi" ? reason.hi : reason.en;
+              return <li key={reason.en}>{text}</li>;
+            })}
           </ol>
 
           <p className="border-t border-ink/10 pt-4 text-base leading-relaxed text-ink/70">

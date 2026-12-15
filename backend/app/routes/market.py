@@ -16,6 +16,7 @@ from app.schemas import (
     HistoryResponse,
     MandiListResponse,
     PriceQuote,
+    SignalReason,
     SignalResponse,
     WeatherDay,
     WeatherResponse,
@@ -122,7 +123,7 @@ def get_signal(
     mandi: str = Query(..., min_length=1, description="Mandi name. Matches the stored market."),
     db: Session = Depends(get_db),
 ) -> SignalResponse:
-    """Sell / Wait / Watch from stored prices, simple forecast, arrivals, and rain."""
+    """Sell / Wait / Watch from real stored prices, MA+trend range, and rain."""
     selected_crop = _required_text(crop, "crop")
     selected_mandi = _required_text(mandi, "mandi")
     series = load_daily_series(db, selected_crop, selected_mandi)
@@ -153,10 +154,15 @@ def get_signal(
         crop=selected_crop,
         mandi=selected_mandi,
         data_date=result.data_date,
+        is_stale=result.is_stale,
         signal=result.signal,
+        expected_range_low=result.expected_range_low,
+        expected_range_high=result.expected_range_high,
         confidence=result.confidence,
-        confidence_note=result.confidence_note,
-        reasons=result.reasons,
+        confidence_note=result.confidence_note_en,
+        confidence_note_en=result.confidence_note_en,
+        confidence_note_hi=result.confidence_note_hi,
+        reasons=[SignalReason(en=item.en, hi=item.hi) for item in result.reasons],
         history_days=result.history_days,
         forecast=forecast_block,
     )

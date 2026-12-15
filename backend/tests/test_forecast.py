@@ -14,17 +14,14 @@ from app.db import get_db
 from app.main import app
 from app.models import Price
 from app.services.forecast import (
-    UNRELIABLE_FORECAST_REASON,
     DailyPrice,
     baseline_forecast,
     build_signal,
-    collecting_history_reason,
     evaluate_mae,
     forecast_price_range,
     load_daily_series,
     moving_average_trend_forecast,
 )
-from app.services.weather import ForecastDay
 
 
 @pytest.fixture
@@ -45,22 +42,43 @@ def client(session: Session) -> Generator[TestClient, None, None]:
     app.dependency_overrides.clear()
 
 
-def _series(n: int = 40, start: float = 100.0, step: float = 0.5) -> list[DailyPrice]:
+def _series(
+    n: int = 40,
+    start: float = 100.0,
+    step: float = 0.5,
+    *,
+    end: dt.date | None = None,
+    is_sample: bool = False,
+) -> list[DailyPrice]:
+    """Build a synthetic series ending on ``end`` (default: today)."""
+    last_day = end or dt.date.today()
+    day0 = last_day - dt.timedelta(days=n - 1)
     rows: list[DailyPrice] = []
-    day0 = dt.date(2024, 1, 1)
     for index in range(n):
         rows.append(
             DailyPrice(
                 date=day0 + dt.timedelta(days=index),
                 modal=start + index * step,
                 arrival_tonnes=10.0 + (index % 4),
+                is_sample=is_sample,
             )
         )
     return rows
 
 
-def _seed_prices(session: Session, *, crop: str, mandi: str, n: int, start: float = 100.0) -> None:
-    day0 = dt.date(2024, 3, 1)
+def _seed_prices(
+    session: Session,
+    *,
+    crop: str,
+    mandi: str,
+    n: int,
+    start: float = 100.0,
+    step: float = 1.0,
+    end: dt.date | None = None,
+    is_sample: bool = False,
+) -> None:
+    last_day = end or dt.date.today()
+    day0 = last_day - dt.timedelta(days=n - 1)
     for index in range(n):
         session.add(
             Price(
@@ -72,8 +90,9 @@ def _seed_prices(session: Session, *, crop: str, mandi: str, n: int, start: floa
                 variety="Local",
                 min_price=Decimal("90.00"),
                 max_price=Decimal("110.00"),
-                modal_price=Decimal(str(start + index)),
+                modal_price=Decimal(str(round(start + index * step, 2))),
                 arrival_tonnes=Decimal("12.000"),
+                is_sample=is_sample,
             )
         )
     session.commit()
@@ -97,100 +116,66 @@ def test_moving_average_trend_returns_range() -> None:
     assert forecast.range_low <= min(day.low for day in forecast.days)
     assert forecast.range_high >= max(day.high for day in forecast.days)
     assert all(day.low <= day.point <= day.high for day in forecast.days)
+    assert forecast.range_low < forecast.range_high
 
 
-def test_signal_under_7_days_is_watch_without_forecast() -> None:
-    series = _series(5)
+def test_signal_stale_data_is_watch() -> None:
+    # 20 days of history, but latest market date is 5 days old → stale.
+    series = _series(20, start=100.0, step=1.0, end=dt.date.today() - dt.timedelta(days=5))
     signal = build_signal(series, rain_days=None)
     assert signal.signal == "Watch"
     assert signal.confidence == "low"
+    assert signal.is_stale is True
     assert signal.forecast is None
-    assert signal.history_days == 5
-    assert signal.reasons == [collecting_history_reason(5)]
-    assert all("slope" not in reason.casefold() for reason in signal.reasons)
-    assert all(not reason.startswith("Trend:") for reason in signal.reasons)
+    assert signal.expected_range_low is None
+    assert any("old" in reason.en.casefold() for reason in signal.reasons)
+    assert any("पुराना" in reason.hi for reason in signal.reasons)
 
 
-def test_signal_7_to_29_watch_when_trend_weak() -> None:
-    # ~2% rise over the window — below the 3% strong-trend threshold.
-    series = _series(20, start=100.0, step=0.1)
-    window_pct = (series[-1].modal - series[0].modal) / series[0].modal
-    assert abs(window_pct) <= 0.03
-
+def test_signal_short_history_is_watch() -> None:
+    series = _series(10, start=100.0, step=2.0)  # clear rise, but < 14 days
     signal = build_signal(series, rain_days=None)
-    assert signal.confidence == "low"
     assert signal.signal == "Watch"
-    assert signal.forecast is not None
-    assert any("only" in reason.casefold() for reason in signal.reasons)
-    assert any("3%" in reason for reason in signal.reasons)
-
-
-def test_signal_7_to_29_wait_on_strong_rise() -> None:
-    series = _series(15, start=100.0, step=1.0)  # +14% over the window
-    signal = build_signal(series, rain_days=None)
     assert signal.confidence == "low"
-    assert signal.signal == "Wait"
-    assert signal.forecast is not None
-    assert any("strong rise" in reason.casefold() for reason in signal.reasons)
+    assert signal.is_stale is False
+    assert signal.forecast is None
+    assert signal.history_days == 10
+    assert any("14" in reason.en for reason in signal.reasons)
 
 
-def test_signal_7_to_29_sell_on_strong_drop() -> None:
-    series = _series(15, start=100.0, step=-1.0)  # -14% over the window
+def test_signal_sample_only_is_watch() -> None:
+    series = _series(30, start=100.0, step=2.0, is_sample=True)
     signal = build_signal(series, rain_days=None)
+    assert signal.signal == "Watch"
     assert signal.confidence == "low"
-    assert signal.signal == "Sell"
-    assert signal.forecast is not None
-    assert any("strong drop" in reason.casefold() for reason in signal.reasons)
+    assert signal.history_days == 0
+    assert any("sample" in reason.en.casefold() for reason in signal.reasons)
 
 
-def test_signal_30_plus_uses_normal_logic() -> None:
-    series = _series(40)
-    rain = [
-        ForecastDay("2024-02-10", 30.0, 15.0, 80, 12.0),
-        ForecastDay("2024-02-11", 30.0, 15.0, 10, 0.0),
-        ForecastDay("2024-02-12", 30.0, 15.0, 10, 0.0),
-    ]
-    signal = build_signal(series, rain_days=rain)
+def test_signal_clear_uptrend_is_wait() -> None:
+    # Steady rise: last well above 30-day average with positive slope.
+    series = _series(40, start=100.0, step=2.0)
+    signal = build_signal(series, rain_days=None)
+    assert signal.is_stale is False
     assert signal.history_days == 40
-    assert signal.forecast is not None
-    assert signal.signal in {"Sell", "Wait", "Watch"}
-    assert any(reason.startswith("Trend:") for reason in signal.reasons)
-    assert any("Rain" in reason for reason in signal.reasons)
-    assert any("slope" in reason.casefold() or "mixed" in reason.casefold() for reason in signal.reasons)
+    assert signal.signal == "Wait"
+    assert signal.expected_range_low is not None
+    assert signal.expected_range_high is not None
+    assert signal.expected_range_low < signal.expected_range_high
+    assert any("above the 30-day" in reason.en.casefold() for reason in signal.reasons)
 
 
-def test_falls_back_to_baseline_volatility_when_model_mae_worse(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    series = _series(40)
-    last = series[-1].modal
-
-    monkeypatch.setattr(
-        "app.services.forecast.evaluate_mae",
-        lambda _series, holdout_days=None: {
-            "holdout_days": 8,
-            "baseline_mae": 1.0,
-            "model_mae": 4.0,
-            "improvement_pct": -300.0,
-            "winner": "baseline",
-        },
-    )
-
-    forecast = forecast_price_range(series, horizon=7)
-    assert forecast.method == "baseline_volatility"
-    assert all(day.point == last for day in forecast.days)
-    assert all(day.low < day.high for day in forecast.days)
-    assert all(day.low <= day.point <= day.high for day in forecast.days)
-
+def test_signal_clear_downtrend_is_sell() -> None:
+    series = _series(40, start=200.0, step=-2.0)
     signal = build_signal(series, rain_days=None)
-    assert signal.forecast is not None
-    assert signal.forecast.method == "baseline_volatility"
-    assert signal.confidence == "low"
-    assert signal.reasons[0] == UNRELIABLE_FORECAST_REASON
-    assert "volatility" in signal.confidence_note.casefold()
+    assert signal.is_stale is False
+    assert signal.signal == "Sell"
+    assert signal.expected_range_low is not None
+    assert signal.expected_range_high is not None
+    assert any("below the 30-day" in reason.en.casefold() for reason in signal.reasons)
 
 
-def test_evaluate_mae_prints_winner() -> None:
+def test_evaluate_mae_compares_model_to_baseline() -> None:
     summary = evaluate_mae(_series(50), holdout_days=8)
     assert summary["holdout_days"] == 8
     assert summary["baseline_mae"] >= 0
@@ -198,41 +183,74 @@ def test_evaluate_mae_prints_winner() -> None:
     assert summary["winner"] in {"model", "baseline", "tie"}
 
 
-def test_signal_route_null_forecast_under_7_days(
+def test_evaluate_mae_refuses_short_history() -> None:
+    with pytest.raises(ValueError, match="Not enough history"):
+        evaluate_mae(_series(5))
+
+
+def test_signal_route_stale_and_short(
     session: Session,
     client: TestClient,
 ) -> None:
-    _seed_prices(session, crop="Short Wheat", mandi="Short Mandi", n=4)
-
     import app.routes.market as market_routes
 
     original = market_routes.resolve_rain_for_mandi
     market_routes.resolve_rain_for_mandi = lambda _db, _mandi: None
     try:
-        response = client.get(
+        _seed_prices(
+            session,
+            crop="Stale Wheat",
+            mandi="Stale Mandi",
+            n=20,
+            end=dt.date.today() - dt.timedelta(days=5),
+        )
+        stale = client.get(
+            "/signal",
+            params={"crop": "Stale Wheat", "mandi": "Stale Mandi"},
+        )
+        assert stale.status_code == 200
+        stale_body = stale.json()
+        assert stale_body["signal"] == "Watch"
+        assert stale_body["confidence"] == "low"
+        assert stale_body["is_stale"] is True
+        assert stale_body["expected_range_low"] is None
+        assert stale_body["reasons"][0]["en"]
+        assert stale_body["reasons"][0]["hi"]
+
+        _seed_prices(
+            session,
+            crop="Short Wheat",
+            mandi="Short Mandi",
+            n=8,
+        )
+        short = client.get(
             "/signal",
             params={"crop": "Short Wheat", "mandi": "Short Mandi"},
         )
+        assert short.status_code == 200
+        short_body = short.json()
+        assert short_body["signal"] == "Watch"
+        assert short_body["confidence"] == "low"
+        assert short_body["history_days"] == 8
+        assert short_body["forecast"] is None
     finally:
         market_routes.resolve_rain_for_mandi = original
 
-    assert response.status_code == 200
-    body = response.json()
-    assert body["signal"] == "Watch"
-    assert body["confidence"] == "low"
-    assert body["forecast"] is None
-    assert body["history_days"] == 4
-    assert body["reasons"] == [collecting_history_reason(4)]
 
-
-def test_load_daily_series_and_signal_route(
+def test_signal_route_uptrend(
     session: Session,
     client: TestClient,
 ) -> None:
-    _seed_prices(session, crop="Signal Wheat", mandi="Signal Mandi", n=35)
-
+    _seed_prices(
+        session,
+        crop="Signal Wheat",
+        mandi="Signal Mandi",
+        n=40,
+        start=100.0,
+        step=2.0,
+    )
     series = load_daily_series(session, "Signal Wheat", "Signal Mandi")
-    assert len(series) == 35
+    assert len(series) == 40
 
     import app.routes.market as market_routes
 
@@ -248,8 +266,14 @@ def test_load_daily_series_and_signal_route(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["signal"] in {"Sell", "Wait", "Watch"}
-    assert body["confidence"] in {"low", "medium", "high"}
+    assert body["signal"] == "Wait"
+    assert body["expected_range_low"] < body["expected_range_high"]
     assert body["forecast"] is not None
     assert len(body["forecast"]["days"]) == 7
-    assert body["history_days"] == 35
+    assert body["history_days"] == 40
+
+
+def test_forecast_price_range_uses_simple_model() -> None:
+    forecast = forecast_price_range(_series(30), horizon=7)
+    assert forecast.method == "moving_average_trend"
+    assert forecast.range_low < forecast.range_high

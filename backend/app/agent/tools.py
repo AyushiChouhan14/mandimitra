@@ -514,8 +514,11 @@ def tool_get_signal(db: Session, *, crop: str, mandi: str) -> dict[str, Any]:
         "is_today": day["is_today"],
         "signal": result.signal,
         "confidence": result.confidence,
-        "confidence_note": result.confidence_note,
-        "reasons": result.reasons[:5],
+        "confidence_note_en": result.confidence_note_en,
+        "confidence_note_hi": result.confidence_note_hi,
+        "expected_range_low": result.expected_range_low,
+        "expected_range_high": result.expected_range_high,
+        "reasons": [{"en": item.en, "hi": item.hi} for item in result.reasons[:5]],
         "forecast": forecast,
         "history_days": result.history_days,
         "disclaimer": (
@@ -532,6 +535,8 @@ def tool_get_signal(db: Session, *, crop: str, mandi: str) -> dict[str, Any]:
             "यह नमूना डेटा है, असली मंडी भाव नहीं।" if is_sample else None
         ),
         **_stale_fields(result.data_date),
+        # Prefer the signal's stale flag (real history date, not sample rows).
+        "is_stale": result.is_stale,
     }
 
 

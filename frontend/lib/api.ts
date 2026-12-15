@@ -231,14 +231,24 @@ export type ForecastBlock = {
   range_high: number;
 };
 
+export type SignalReason = {
+  en: string;
+  hi: string;
+};
+
 export type SignalResponse = {
   crop: string;
   mandi: string;
   data_date: string;
+  is_stale?: boolean;
   signal: "Sell" | "Wait" | "Watch" | string;
+  expected_range_low: number | null;
+  expected_range_high: number | null;
   confidence: "low" | "medium" | "high" | string;
   confidence_note: string;
-  reasons: string[];
+  confidence_note_en?: string;
+  confidence_note_hi?: string;
+  reasons: SignalReason[];
   forecast: ForecastBlock | null;
   history_days: number;
   disclaimer: string;
@@ -306,12 +316,18 @@ export function formatRupees(value: number | null): string {
   }).format(Math.round(value));
 }
 
-/** Format the 7-day range for UI; null forecast shows an em dash. */
-export function formatSignalRange(forecast: ForecastBlock | null): string {
-  if (!forecast) {
+/** Format the expected 7-day range for UI; missing bounds show an em dash. */
+export function formatSignalRange(
+  low: number | null | undefined,
+  high?: number | null,
+  forecast?: ForecastBlock | null,
+): string {
+  const rangeLow = low ?? forecast?.range_low ?? null;
+  const rangeHigh = high ?? forecast?.range_high ?? null;
+  if (rangeLow === null || rangeHigh === null) {
     return "—";
   }
-  return `${formatRupees(forecast.range_low)} – ${formatRupees(forecast.range_high)}`;
+  return `${formatRupees(rangeLow)} – ${formatRupees(rangeHigh)}`;
 }
 
 /** One modal point per market date for charts and 7-day comparison. */

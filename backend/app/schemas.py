@@ -114,14 +114,24 @@ class ForecastBlock(BaseModel):
     range_high: float
 
 
+class SignalReason(BaseModel):
+    en: str
+    hi: str
+
+
 class SignalResponse(BaseModel):
     crop: str
     mandi: str
     data_date: dt.date
+    is_stale: bool = False
     signal: str
+    expected_range_low: float | None = None
+    expected_range_high: float | None = None
     confidence: str
     confidence_note: str
-    reasons: list[str]
+    confidence_note_en: str = ""
+    confidence_note_hi: str = ""
+    reasons: list[SignalReason]
     forecast: ForecastBlock | None = None
     history_days: int
     disclaimer: str = (
