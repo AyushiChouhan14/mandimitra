@@ -169,13 +169,23 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="get_signal",
         description=(
-            "Sell / Wait / Watch advice from stored prices. Informational only — not a guarantee."
+            "Sell / Wait / Watch guidance for a crop and mandi. "
+            "ALWAYS call this when the farmer asks whether to sell or wait. "
+            "Uses the same logic as GET /signal: real (non-sample) history, "
+            "stale/short-history → Watch only, expected 7-day price RANGE, "
+            "confidence, and bilingual reasons. Informational only — never a guaranteed price."
         ),
         parameters={
             "type": "object",
             "properties": {
-                "crop": {"type": "string"},
-                "mandi": {"type": "string"},
+                "crop": {
+                    "type": "string",
+                    "description": "Crop / commodity name, e.g. Soyabean or Wheat.",
+                },
+                "mandi": {
+                    "type": "string",
+                    "description": "Mandi / market name, e.g. Bhopal.",
+                },
             },
             "required": ["crop", "mandi"],
         },
@@ -475,6 +485,7 @@ def tool_get_weather(db: Session, *, mandi: str) -> dict[str, Any]:
 
 
 def tool_get_signal(db: Session, *, crop: str, mandi: str) -> dict[str, Any]:
+    """Same Sell/Wait/Watch logic as GET /signal, shaped for the chat agent."""
     resolved_crop = resolve_crop(db, crop)
     resolved_mandi = resolve_mandi(db, mandi)
     if resolved_crop is None:
@@ -492,8 +503,28 @@ def tool_get_signal(db: Session, *, crop: str, mandi: str) -> dict[str, Any]:
             "error": "No stored prices for a sell / wait signal.",
         }
 
+    # Live weather may be unavailable in tests; signal still works without rain.
     rain = resolve_rain_for_mandi(db, resolved_mandi)
     result = build_signal(series, rain_days=rain)
+    # No range when Watch is forced by stale / short / sample-only data.
+    data_limited = result.expected_range_low is None
+    range_en = None
+    range_hi = None
+    if (
+        result.expected_range_low is not None
+        and result.expected_range_high is not None
+    ):
+        low = result.expected_range_low
+        high = result.expected_range_high
+        range_en = (
+            f"₹{low:.0f} – ₹{high:.0f} per quintal over the next 7 days "
+            "(expected range, not a promise)"
+        )
+        range_hi = (
+            f"अगले 7 दिनों में ₹{low:.0f} – ₹{high:.0f} प्रति क्विंटल "
+            "(अनुमानित सीमा, वादा नहीं)"
+        )
+
     forecast = None
     if result.forecast is not None:
         forecast = {
@@ -518,12 +549,15 @@ def tool_get_signal(db: Session, *, crop: str, mandi: str) -> dict[str, Any]:
         "confidence_note_hi": result.confidence_note_hi,
         "expected_range_low": result.expected_range_low,
         "expected_range_high": result.expected_range_high,
+        "expected_range_en": range_en,
+        "expected_range_hi": range_hi,
         "reasons": [{"en": item.en, "hi": item.hi} for item in result.reasons[:5]],
+        "data_limited": data_limited,
         "forecast": forecast,
         "history_days": result.history_days,
         "disclaimer": (
             "Informational only — not a guaranteed financial outcome. "
-            "Guidance based on past data."
+            "Guidance based on past data. Never promise a future price."
         ),
         "is_sample": is_sample,
         "sample_note_en": (

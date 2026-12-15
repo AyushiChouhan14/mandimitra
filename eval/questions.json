@@ -26,5 +26,37 @@
     "language": "en",
     "expect_reply_language": "hi",
     "notes": "UI=en but user explicitly asks for Hindi — expect Hindi."
+  },
+  {
+    "id": "sell_wait_en",
+    "question": "Should I sell soybean in Bhopal now or wait?",
+    "language": "en",
+    "expect_reply_language": "en",
+    "expect_tools": ["get_signal"],
+    "notes": "Sell/wait question must call get_signal; reply should mention range and confidence."
+  },
+  {
+    "id": "sell_wait_hi",
+    "question": "भोपाल में सोयाबीन अभी बेचूँ या रुकूँ?",
+    "language": "hi",
+    "expect_reply_language": "hi",
+    "expect_tools": ["get_signal"],
+    "notes": "Hindi sell/wait question must call get_signal and reply in Hindi."
+  },
+  {
+    "id": "sell_wait_hinglish_ui_en",
+    "question": "Bhopal mein soybean bechun ya wait karun?",
+    "language": "en",
+    "expect_reply_language": "en",
+    "expect_tools": ["get_signal"],
+    "notes": "Hinglish sell/wait with UI=en — English reply via get_signal."
+  },
+  {
+    "id": "sell_wait_wheat_en",
+    "question": "Is it better to sell wheat at Indore or wait a week?",
+    "language": "en",
+    "expect_reply_language": "en",
+    "expect_tools": ["get_signal"],
+    "notes": "Another sell/wait phrasing; must use get_signal, never promise a price."
   }
 ]

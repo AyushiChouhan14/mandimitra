@@ -22,7 +22,7 @@ from app.agent.provider import (
     ToolSpec,
 )
 from app.agent.runner import normalize_ui_language, run_chat
-from app.agent.tools import tool_get_price, tool_get_trend
+from app.agent.tools import TOOL_SPECS, tool_get_price, tool_get_signal, tool_get_trend
 from app.db import get_db
 from app.main import app
 from app.models import ChatLog, Price
@@ -230,6 +230,156 @@ def test_get_trend_tool_reports_change(session: Session) -> None:
     assert result["first_modal"] == 4100.0
     assert result["last_modal"] == 4350.0
     assert result["change_rupees"] == 250.0
+
+
+def _seed_signal_history(
+    session: Session,
+    *,
+    n: int = 40,
+    start: float = 100.0,
+    step: float = 2.0,
+    end: dt.date | None = None,
+    crop: str = "Soyabean",
+    mandi: str = "Bhopal",
+) -> None:
+    last_day = end or dt.date.today()
+    day0 = last_day - dt.timedelta(days=n - 1)
+    for index in range(n):
+        session.add(
+            Price(
+                date=day0 + dt.timedelta(days=index),
+                state="Madhya Pradesh",
+                district="Bhopal",
+                market=mandi,
+                commodity=crop,
+                variety="Yellow",
+                min_price=Decimal(str(round(start + index * step - 50, 2))),
+                max_price=Decimal(str(round(start + index * step + 50, 2))),
+                modal_price=Decimal(str(round(start + index * step, 2))),
+                arrival_tonnes=Decimal("12.000"),
+                is_sample=False,
+            )
+        )
+    session.commit()
+
+
+def test_get_signal_tool_in_specs() -> None:
+    names = {spec.name for spec in TOOL_SPECS}
+    assert "get_signal" in names
+
+
+def test_get_signal_tool_returns_range_confidence_and_reasons(session: Session) -> None:
+    _seed_signal_history(session, n=40, start=100.0, step=2.0)
+
+    import app.agent.tools as agent_tools
+
+    original = agent_tools.resolve_rain_for_mandi
+    agent_tools.resolve_rain_for_mandi = lambda _db, _mandi: None
+    try:
+        result = tool_get_signal(session, crop="soybean", mandi="bhopal")
+    finally:
+        agent_tools.resolve_rain_for_mandi = original
+
+    assert result["ok"] is True
+    assert result["signal"] == "Wait"
+    assert result["confidence"] in {"low", "medium", "high"}
+    assert result["expected_range_low"] < result["expected_range_high"]
+    assert "₹" in result["expected_range_en"]
+    assert "क्विंटल" in result["expected_range_hi"]
+    assert result["data_limited"] is False
+    assert result["reasons"]
+    assert "en" in result["reasons"][0] and "hi" in result["reasons"][0]
+    assert result["confidence_note_en"]
+    assert result["confidence_note_hi"]
+
+
+def test_get_signal_tool_watch_when_stale(session: Session) -> None:
+    _seed_signal_history(
+        session,
+        n=20,
+        end=dt.date.today() - dt.timedelta(days=5),
+    )
+
+    import app.agent.tools as agent_tools
+
+    original = agent_tools.resolve_rain_for_mandi
+    agent_tools.resolve_rain_for_mandi = lambda _db, _mandi: None
+    try:
+        result = tool_get_signal(session, crop="Soyabean", mandi="Bhopal")
+    finally:
+        agent_tools.resolve_rain_for_mandi = original
+
+    assert result["ok"] is True
+    assert result["signal"] == "Watch"
+    assert result["confidence"] == "low"
+    assert result["is_stale"] is True
+    assert result["data_limited"] is True
+    assert result["expected_range_low"] is None
+    assert result["expected_range_en"] is None
+
+
+def test_get_signal_tool_watch_when_short_history(session: Session) -> None:
+    _seed_signal_history(session, n=8, step=3.0)
+
+    import app.agent.tools as agent_tools
+
+    original = agent_tools.resolve_rain_for_mandi
+    agent_tools.resolve_rain_for_mandi = lambda _db, _mandi: None
+    try:
+        result = tool_get_signal(session, crop="Soyabean", mandi="Bhopal")
+    finally:
+        agent_tools.resolve_rain_for_mandi = original
+
+    assert result["ok"] is True
+    assert result["signal"] == "Watch"
+    assert result["confidence"] == "low"
+    assert result["data_limited"] is True
+    assert result["history_days"] == 8
+
+
+def test_run_chat_exposes_get_signal_in_tool_calls(session: Session) -> None:
+    _seed_signal_history(session, n=40, start=100.0, step=2.0)
+
+    import app.agent.tools as agent_tools
+
+    original = agent_tools.resolve_rain_for_mandi
+    agent_tools.resolve_rain_for_mandi = lambda _db, _mandi: None
+    try:
+        provider = ScriptedProvider(
+            [
+                LLMTurn(
+                    text=None,
+                    tool_calls=[
+                        ToolCall(
+                            id="1",
+                            name="get_signal",
+                            arguments={"crop": "Soyabean", "mandi": "Bhopal"},
+                        )
+                    ],
+                ),
+                LLMTurn(
+                    text=(
+                        "Guidance: Wait. Expected range about the tool range. "
+                        "Confidence is medium. Not a promise."
+                    ),
+                    tool_calls=[],
+                ),
+            ]
+        )
+        result = run_chat(
+            session,
+            "Should I sell soybean in Bhopal or wait?",
+            provider=provider,
+            language="en",
+        )
+    finally:
+        agent_tools.resolve_rain_for_mandi = original
+
+    assert len(result.tool_calls) == 1
+    assert result.tool_calls[0].name == "get_signal"
+    assert result.tool_calls[0].result["ok"] is True
+    assert result.tool_calls[0].result["signal"] == "Wait"
+    assert "Wait" in result.answer or "wait" in result.answer.casefold()
 
 
 def test_run_chat_logs_question_and_tool_calls(session: Session) -> None:
